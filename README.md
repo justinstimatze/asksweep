@@ -1,0 +1,166 @@
+# asksweep
+
+A command-line list, per project, of the questions a coding agent needs a person to decide
+(asks) and the work it deferred (loose ends), for [Claude Code](https://docs.claude.com/en/docs/claude-code)
+and similar agents. Each item names what would settle it, and a sweep closes the ones whose check
+now passes, answers overdue asks with the default they were filed with, and expires the rest.
+
+An agent that hits a decision it can't make, or a job it can't do yet, usually says so once in
+chat, and the note scrolls away. With `asks`, it files the item before it mentions it. The next
+session in that project opens on the open items, and the person can answer from any session.
+
+## Install
+
+Requires Go 1.26 or later, git, and [tafereel](https://github.com/justinstimatze/tafereel), the
+git-backed tracker `asks` stores items in. Linux or macOS.
+
+    go install github.com/justinstimatze/tafereel/cmd/tafereel@latest
+    go install github.com/justinstimatze/asksweep/cmd/asks@latest
+    go install github.com/justinstimatze/asksweep/cmd/asksweep@latest   # optional, see below
+
+or `make install` from a clone, which stamps the version from the git tag. Then make the
+workspace once:
+
+    ./setup/setup-workspace.sh
+
+It makes a person key if you have none, a local workspace repository (set `ASKS_REMOTE` to a
+private git remote to share one across machines), a clone of it, and two agent keys: `asks@<you>`
+files and closes items, `sweep@<you>` runs the sweep. It prints the keys to back up.
+
+## Quickstart
+
+From inside any git repository:
+
+    asks add "Postgres or SQLite?" --why "the schema waits on it" --default "SQLite"
+    asks defer "Publish the docs" --when "once docs/index.md exists" --check file:~/src/myapp/docs/index.md
+    asks list                       # A-1 · myapp · 0d · due 2026-12-14 · Postgres or SQLite?
+    asks answer A-1 "Postgres"      # from any project
+    asks sweep                      # closes L-2 once the file exists
+
+## Hooking it into Claude Code
+
+Register `asks hook` at SessionStart in `~/.claude/settings.json`, alongside any hooks already
+there:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "asks hook", "timeout": 5 }] }]
+  }
+}
+```
+
+The hook reads the local clone only, so it never waits on the network, and prints nothing when
+there is nothing to say. Otherwise it shows the project's open asks (at most eight of this
+checkout's), up to three loose ends, and one line for you when your own count changed, your
+oldest ask is over a week old, or the sweep has not run in three hours. Any error makes it silent;
+it never blocks a session.
+
+Then tell the agent when to use it, in `~/.claude/CLAUDE.md`:
+
+```markdown
+- Record any question that needs my decision, and any work you defer that has no other home,
+  with `asks` before you raise it in chat. A decision: `asks add "<question>" --why "<what it
+  unblocks>"`. Deferred work: `asks defer "<work>" --when "<the event that makes it doable>"`
+  with `--check KIND:ARG` or `--days 3..30`. `asks -h` lists the check kinds. Close what you
+  settle with `asks done <id>` or `asks drop <id> "<why>"`. When I answer an ask in chat, run
+  `asks answer <id> "<my answer>"`.
+```
+
+Run the sweep on a schedule, for example hourly from cron:
+
+    0 * * * * $HOME/go/bin/asks sweep
+
+## Items
+
+- An **ask** (`A-17`) is a question for you. It is due seven days out unless `--due` says
+  otherwise. Past its due date, the sweep answers it with its `--default` and marks it
+  defaulted (`asks list --defaulted` shows those). An ask with no default shows PAST DUE until
+  someone answers it. `--hold` marks an ask that must stay yours (it is irreversible, spends
+  money, or touches security): the sweep never applies its default, and once past due it lists
+  first as OVERDUE.
+- A **loose end** (`L-17`) is deferred work. `--when` must name the event that makes it doable;
+  "later" and "someday" are refused. It needs a `--check` that will close it, or `--days 3..30`
+  after which it expires unless touched.
+
+`asks done` and `asks drop` refuse another project's items unless given `--project NAME`. Every
+close records the project and directory it came from.
+
+## Check kinds
+
+A check is `KIND:ARG`. It is validated when it is written, and runs a fixed, read-only command
+with no shell; an unknown kind or an argument with shell metacharacters is refused.
+
+| kind           | form                                     | settled when                                          | needs                                                       |
+| -------------- | ---------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------- |
+| `file`         | `file:<absolute or ~/ path>`             | the path exists                                       | nothing                                                     |
+| `git-contains` | `git-contains:<repo dir>:<ref>:<target>` | the commit is an ancestor of the ref, or the path exists at it | git                                                |
+| `pr-merged`    | `pr-merged:<owner/repo>#<n>`             | the pull request is merged                            | the [GitHub CLI](https://cli.github.com), logged in         |
+| `doppler`      | `doppler:<project>/<config>/<KEY>`       | the secret name exists (its value is never fetched)  | the [Doppler CLI](https://docs.doppler.com/docs/cli), logged in |
+| `linear-state` | `linear-state:<ID>=<State>[,<State>...]` | the Linear issue is in one of the states              | `LINEAR_API_TOKEN` (or `LINEAR_API_KEY`)                    |
+
+The last three are optional and need the network; `asks sweep --local` skips them. A check that
+cannot run (a missing CLI, no token, a timeout) is reported as a check error and leaves the item
+open.
+
+## Projects and worktrees
+
+The project is the name of the git repository you run `asks` in. Every linked worktree of a
+repository resolves to its main checkout, so all worktrees share one list. In a repository with
+more than one worktree, each item is also tagged with the checkout it was filed from (`main` for
+the main checkout, else the worktree's directory name), and the hook leads with that checkout's
+items. `--worktree all` files an item every worktree is shown.
+
+To name projects by directory rather than by repository, set `ASKS_ROOT`: the project is then the
+directory directly under the root that you are in, git repository or not, and `asks` refuses to
+run outside the root. `ASKS_GROUPS` names directories under the root that hold projects rather
+than being one, so `$ASKS_ROOT/work/api` is project `api` with `ASKS_GROUPS=work`.
+
+## Config
+
+Every setting is an environment variable, and none is required.
+
+| variable        | default                              | what it is                                                    |
+| --------------- | ------------------------------------ | ------------------------------------------------------------- |
+| `ASKS_PERSON`   | your login name, lower case          | who asks are for; must match `PERSON` at setup                 |
+| `ASKS_TAFEREEL` | `tafereel` on `PATH`                 | the tafereel binary                                            |
+| `ASKS_CLONE`    | `~/.local/share/tafereel/asks`       | the workspace clone                                            |
+| `ASKS_KEYS`     | `~/.config/tafereel/asks`            | agent keys and the roots file                                  |
+| `ASKS_STATE`    | `~/.local/state/asks`                | write spool, locks, last-sweep time                            |
+| `ASKS_ROOT`     | unset                                | name projects by directory under this root (see above)         |
+| `ASKS_GROUPS`   | unset                                | comma-separated directories under the root that hold projects  |
+| `ASKS_LINKS`    | `~/.config/tafereel/asks/links`      | other tafereel workspaces `--task` can post answers to         |
+
+A write that can't reach the workspace remote is spooled under `ASKS_STATE` and replayed by the
+next write or sweep; `asks doctor` syncs the clone and replays the spool by hand.
+
+### Posting answers to a blocked task (optional)
+
+If your agents also track work in another tafereel workspace, `asks add --task WS:ID` (or
+`asks link A-17 WS:ID` later) names the task an ask blocks, and its answer, or the default the
+sweep applies, is posted there as a comment. Each workspace is one line of the links file:
+
+    <name> <https clone URL or repository path> <signer id> <key file> <roots file>
+
+An `https` URL takes a GitHub token from `gh auth token` at the moment of posting.
+
+## asksweep: the same checks on a markdown file
+
+`asksweep` needs no tafereel. It sweeps a markdown file of asks (`$ASKSWEEP_FILE`, default
+`~/open-asks.md`) and deletes each line whose check passes, logging the removal to
+`<file>.sweep.log`:
+
+    - **2026-12-07 · myapp · Postgres or SQLite?** The schema waits. <!-- settled: file:~/src/myapp/db/schema.sql -->
+    - **2026-12-07 · myapp · Keep the beta banner?** <!-- expires: 2026-12-20 -->
+
+A line past its `expires:` date is reported as stale and kept. `asksweep -hook` prints only when
+something changed, errored or went stale, for use as a SessionStart hook.
+
+## Security
+
+Checks run fixed commands, never a shell, but `asks` and `asksweep` do run git, gh and doppler as
+you, and the hook's output is prompt input. See [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT

@@ -1,0 +1,253 @@
+// Command asks files and closes asks (questions only a person can settle) and
+// loose ends (deferred agent work) for the project it is run in, in a private
+// tafereel workspace. It is a thin wrapper over the tafereel CLI and the wall
+// between projects: it closes only the current project's items, and every
+// close reason starts with closed-from:<project>.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	chk "github.com/justinstimatze/asksweep/internal/checks"
+	ver "github.com/justinstimatze/asksweep/internal/version"
+)
+
+// version is stamped by `make install` from the git tag.
+var version = "dev"
+
+const usage = `asks: questions for %[1]s and deferred work, one list per project
+
+  asks add "<question>" --why "<what it blocks>" [--default ANSWER] [--check KIND:ARG] [--due YYYY-MM-DD] [--hold] [--worktree NAME] [--task WS:ID]
+                                       ANSWER is taken if none comes by the due date (default due: 7 days out);
+                                       an ask without one is never applied and shows PAST DUE until answered
+                                       --task: the task in another tafereel workspace (named in the links file)
+                                       this ask blocks; its answer, or the default applied, is posted there
+                                       --hold: for an ask that must stay %[1]s's (irreversible, spends money, touches
+                                       security); the default is only a recommendation, the sweep never applies it,
+                                       and once past due it shows as OVERDUE at the top and stays open
+  asks defer "<work>" --when "<event>" (--check KIND:ARG | --days 3..30)
+  asks done <id> [--note "<text>"]
+  asks drop <id> "<reason>"
+  asks link <id> WS:ID                 name the task an open ask blocks, as --task does at add
+  asks answer <id> "<answer>"          from any project; records %[1]s's answer and closes the ask
+  asks list [--mine | --all] [--worktree NAME]  default: this project's open items; --defaulted: asks closed by their default
+  asks sweep [--local]                 as sweep@%[1]s: close items whose check passed or that expired,
+                                       and answer asks past their due date with their default
+  asks doctor                          compare the clone's lanes with the remote and repair them
+  asks hook                            SessionStart: this project's open items, read locally; silent on any error
+
+Every command takes --project NAME to act on another project than the git root's.
+Check kinds (copy one):
+%[2]s`
+
+func main() {
+	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {
+		fmt.Printf(usage, config().person, chk.Menu())
+		return
+	}
+	if os.Args[1] == "--version" || os.Args[1] == "version" {
+		fmt.Println(ver.String(version))
+		return
+	}
+	if os.Args[1] == "hook" {
+		fmt.Print((&ws{c: config()}).hook(os.Stdin))
+		return
+	}
+	out, err := dispatch(config(), os.Args[1], os.Args[2:], true)
+	if out != "" {
+		fmt.Print(out)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "asks: "+err.Error())
+		os.Exit(1)
+	}
+}
+
+// dispatch runs one command. spool says whether a write that fails because
+// tafereel is unreachable may go to the spool (false while replaying it).
+func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(new(strings.Builder))
+	why := fs.String("why", "", "add: what the answer unblocks")
+	check := fs.String("check", "", "add, defer: KIND:ARG that settles it")
+	due := fs.String("due", "", "add: when the default is taken, YYYY-MM-DD (default: 7 days from today)")
+	def := fs.String("default", "", "add: the answer taken if none comes by the due date; without one the ask waits for an answer")
+	when := fs.String("when", "", "defer: the event that makes the work doable")
+	days := fs.Int("days", 0, "defer: close as expired after this many days, 3..30")
+	note := fs.String("note", "", "done: what settled it")
+	project := fs.String("project", "", "act on this project")
+	worktree := fs.String("worktree", "", "add, defer: the worktree it belongs to, default: inferred in a repository with more than one worktree; all: shown to every worktree; list: only that worktree's items")
+	mine := fs.Bool("mine", false, "list: open asks for the person, every project")
+	all := fs.Bool("all", false, "list: every open item, every project")
+	defaulted := fs.Bool("defaulted", false, "list: asks closed by their default")
+	blocks := fs.String("task", "", "add: the task in another tafereel workspace this ask blocks, as WORKSPACE:ID from the links file; the answer is posted on it")
+	hold := fs.Bool("hold", false, "add: keep the ask the person's (irreversible, spends money, touches security): the sweep never applies its default")
+	local := fs.Bool("local", false, "sweep: skip checks that need the network")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return "", err
+	}
+	w := &ws{c: c}
+	if cmd == "doctor" {
+		return w.doctor()
+	}
+	if cmd != "list" && cmd != "sweep" && spool {
+		w.replay()
+	}
+	proj := *project
+	if proj == "" && cmd != "sweep" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" {
+		if proj, err = c.projectHere(); err != nil {
+			return "", err
+		}
+	}
+	if proj != "" {
+		if err := c.validProject(proj); err != nil {
+			return "", err
+		}
+	}
+	if *worktree == "" && (cmd == "add" || cmd == "defer") && *project == "" {
+		*worktree = c.worktreeHere()
+	}
+	if *worktree != "" && !projectRe.MatchString(*worktree) {
+		return "", fmt.Errorf("refused: %q is not a worktree name (lower case, digits, . _ -)", *worktree)
+	}
+	saveSpool := func(out string, err error) (string, error) {
+		var down errDown
+		if spool && errors.As(err, &down) {
+			sargs := args
+			if *worktree != "" { // replay runs elsewhere, where the worktree would infer differently
+				sargs = append(slices.Clone(args), "--worktree", *worktree)
+			}
+			if serr := w.spool(cmd, sargs, proj); serr != nil {
+				return "", fmt.Errorf("%v; and the spool failed: %v", err, serr)
+			}
+			return "spooled: tafereel is unreachable (" + down.msg + "); the next asks command replays it\n", nil
+		}
+		return out, err
+	}
+	switch cmd {
+	case "add":
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			return "", errors.New(`add takes one question: asks add "<question>" --why "<what it blocks>"`)
+		}
+		if strings.TrimSpace(*why) == "" {
+			return "", errors.New(`refused: no --why. Say what the answer unblocks, e.g. --why "the release waits on it"`)
+		}
+		if *due == "" {
+			*due = c.today.AddDate(0, 0, 7).Format(time.DateOnly)
+		} else {
+			if _, err := time.Parse(time.DateOnly, *due); err != nil {
+				return "", errors.New("refused: --due is YYYY-MM-DD")
+			}
+		}
+		if err := validCheck(*check); err != nil {
+			return "", err
+		}
+		if *blocks != "" {
+			if err := c.validTask(*blocks); err != nil {
+				return "", err
+			}
+		}
+		return saveSpool(w.add(proj, *worktree, pos[0], *why, *check, *due, *def, *blocks, *hold))
+	case "defer":
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			return "", errors.New(`defer takes one piece of work: asks defer "<work>" --when "<event>" --days 14`)
+		}
+		if vague(*when) {
+			return "", errors.New(`refused: --when must name the event that makes this doable ("after PR 12 merges", "once the API key is issued"), not "later"`)
+		}
+		if err := validCheck(*check); err != nil {
+			return "", err
+		}
+		if *days != 0 && (*days < 3 || *days > 30) {
+			return "", errors.New("refused: --days is 3..30")
+		}
+		if *check == "" && *days == 0 {
+			return "", errors.New("refused: no check. For a PR trigger use --check pr-merged:org/repo#N; with no check, --days 3..30 is required")
+		}
+		return saveSpool(w.deferWork(proj, *worktree, pos[0], *when, *check, *days))
+	case "done", "drop":
+		if len(pos) < 1 {
+			return "", fmt.Errorf("%s takes an id, e.g. asks %s L-17", cmd, cmd)
+		}
+		text := *note
+		if cmd == "drop" {
+			if len(pos) != 2 || strings.TrimSpace(pos[1]) == "" {
+				return "", errors.New(`drop needs a reason: asks drop L-17 "<why it will not be done>"`)
+			}
+			text = pos[1]
+		}
+		return saveSpool(w.closeItem(proj, pos[0], cmd, text))
+	case "link":
+		if len(pos) != 2 {
+			return "", errors.New("link takes an ask and the task it blocks: asks link A-17 acme-tasks:ENG-12")
+		}
+		if err := c.validTask(pos[1]); err != nil {
+			return "", err
+		}
+		return saveSpool(w.linkTask(pos[0], pos[1]))
+	case "answer":
+		if len(pos) != 2 || strings.TrimSpace(pos[1]) == "" {
+			return "", errors.New(`answer takes an id and the answer: asks answer A-17 "yes"`)
+		}
+		return saveSpool(w.answer(pos[0], pos[1]))
+	case "list":
+		return w.list(proj, *worktree, *mine, *all, *defaulted)
+	case "sweep":
+		w.replay()
+		return w.sweep(*local)
+	}
+	return "", fmt.Errorf("unknown command %q; asks -h lists them", cmd)
+}
+
+// parse lets flags come before or after the positional arguments.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, fmt.Errorf("%v; asks -h lists the flags", err)
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func validCheck(spec string) error {
+	if spec == "" {
+		return nil
+	}
+	if err := chk.Validate(spec); err != nil {
+		return fmt.Errorf("--check %v", err)
+	}
+	return nil
+}
+
+var vagueWhens = map[string]bool{"": true, "later": true, "someday": true, "tbd": true, "eventually": true,
+	"soon": true, "sometime": true, "next time": true, "when possible": true, "when there is time": true, "asap": true}
+
+func vague(when string) bool {
+	return vagueWhens[strings.Trim(strings.ToLower(strings.TrimSpace(when)), ".!")]
+}
+
+// short ids: a task a-17 shows as A-17, and either spelling is accepted.
+func taskID(id string) (string, error) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	k, n, ok := strings.Cut(id, "-")
+	if _, err := strconv.Atoi(n); !ok || err != nil || (k != "a" && k != "l") {
+		return "", fmt.Errorf("%q is not an asks id; ids look like A-17 or L-17", id)
+	}
+	return id, nil
+}
+
+func shortID(id string) string { return strings.ToUpper(id) }

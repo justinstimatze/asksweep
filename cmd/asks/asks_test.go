@@ -1,0 +1,544 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var asksBin string
+
+func TestMain(m *testing.M) {
+	dir, _ := os.MkdirTemp("", "asks-bin-")
+	asksBin = filepath.Join(dir, "asks")
+	if out, err := exec.Command("go", "build", "-o", asksBin, ".").CombinedOutput(); err != nil {
+		fmt.Println(string(out))
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+type fixture struct {
+	t                *testing.T
+	dir, root, clone string
+	env              []string
+}
+
+// tafereelBin is the tafereel binary the tests drive: $ASKS_TAFEREEL, else
+// tafereel on PATH. Without one the workspace tests skip.
+func tafereelBin(t *testing.T) string {
+	t.Helper()
+	tf := os.Getenv("ASKS_TAFEREEL")
+	if tf == "" {
+		tf = "tafereel"
+	}
+	p, err := exec.LookPath(tf)
+	if err != nil {
+		t.Skip("no tafereel binary (" + tf + "); go install github.com/justinstimatze/tafereel/cmd/tafereel@latest")
+	}
+	return p
+}
+
+// newFixture builds a throwaway workspace with the real setup scripts: a
+// local bare remote, a test person key, and objectives for proj1 only, so
+// proj2 files under unsorted. Projects live under ASKS_ROOT, with one group
+// directory, "group", that holds projects.
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	tf := tafereelBin(t)
+	d := t.TempDir()
+	f := &fixture{t: t, dir: d, root: filepath.Join(d, "projects"), clone: filepath.Join(d, "clone")}
+	for _, p := range []string{"proj1", "proj2"} {
+		os.MkdirAll(filepath.Join(f.root, p), 0o755)
+	}
+	run(t, d, nil, "git", "init", "-q", "--bare", "-b", "main", "remote.git")
+	t.Cleanup(func() { settle(filepath.Join(d, "remote.git")) })
+	pub := run(t, d, nil, tf, "keygen", "-as", "pat", "-key", filepath.Join(d, "person.key"))
+	os.WriteFile(filepath.Join(d, "roots"), []byte("pat "+strings.SplitN(pub, " ", 2)[1]), 0o600)
+	setup := []string{"ASKS_REMOTE=" + filepath.Join(d, "remote.git"), "ASKS_CLONE=" + f.clone,
+		"ASKS_KEYS=" + filepath.Join(d, "keys"), "PERSON_KEY=" + filepath.Join(d, "person.key"),
+		"PERSON_ROOTS=" + filepath.Join(d, "roots"), "PERSON=pat", "TAFEREEL=" + tf}
+	scripts, _ := filepath.Abs(filepath.Join("..", "..", "setup"))
+	run(t, d, setup, filepath.Join(scripts, "setup-workspace.sh"))
+	run(t, d, setup, filepath.Join(scripts, "setup-objectives.sh"), "proj1")
+	f.env = []string{"ASKS_TAFEREEL=" + tf, "ASKS_CLONE=" + f.clone, "ASKS_KEYS=" + filepath.Join(d, "keys"),
+		"ASKS_PERSON=pat", "ASKS_ROOT=" + f.root, "ASKS_GROUPS=group", "ASKS_STATE=" + filepath.Join(d, "state"), "ASKS_TODAY=2026-12-01"}
+	return f
+}
+
+// settle waits, up to five seconds, until nothing has written under dir for
+// half a second: tafereel publishes lane events in the background, and the
+// temp dir cannot be removed while a publish is still writing objects.
+func settle(dir string) {
+	snapshot := func() string {
+		var b strings.Builder
+		filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+			if err == nil {
+				fmt.Fprintf(&b, "%s %d\n", p, fi.ModTime().UnixNano())
+			}
+			return nil
+		})
+		return b.String()
+	}
+	prev := snapshot()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(500 * time.Millisecond)
+		cur := snapshot()
+		if cur == prev {
+			return
+		}
+		prev = cur
+	}
+}
+
+func run(t *testing.T, dir string, env []string, name string, args ...string) string {
+	t.Helper()
+	c := exec.Command(name, args...)
+	c.Dir, c.Env = dir, append(os.Environ(), env...)
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v: %v\n%s", name, args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// asks runs the binary from inside project p; it returns the output and
+// whether it exited 0.
+func (f *fixture) asks(p string, args ...string) (string, bool) {
+	c := exec.Command(asksBin, args...)
+	c.Dir, c.Env = filepath.Join(f.root, p), append(os.Environ(), f.env...)
+	out, err := c.CombinedOutput()
+	return string(out), err == nil
+}
+
+func (f *fixture) must(p string, args ...string) string {
+	f.t.Helper()
+	out, ok := f.asks(p, args...)
+	if !ok {
+		f.t.Fatalf("asks %v failed: %s", args, out)
+	}
+	return out
+}
+
+func (f *fixture) refused(p, want string, args ...string) {
+	f.t.Helper()
+	out, ok := f.asks(p, args...)
+	if ok || !strings.Contains(out, want) {
+		f.t.Fatalf("asks %v: want a refusal containing %q, got ok=%v %s", args, want, ok, out)
+	}
+}
+
+var okID = regexp.MustCompile(`ok ([AL]-[0-9]+)`)
+
+func idOf(t *testing.T, out string) string {
+	m := okID.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no id in %q", out)
+	}
+	return m[1]
+}
+
+func TestAnAskAnsweredFromAnotherProjectLeavesEveryList(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Ship the review step?", "--why", "the release waits", "--due", "2026-12-05", "--default", "no change"))
+	if out := f.must("proj1", "list"); !strings.Contains(out, id+" · proj1") || !strings.Contains(out, "due 2026-12-05") {
+		t.Fatalf("list: %s", out)
+	}
+	if out := f.must("proj2", "list", "--mine"); !strings.Contains(out, id) {
+		t.Fatalf("list --mine from another project: %s", out)
+	}
+	f.must("proj2", "answer", strings.ToLower(id), "yes")
+	if out := f.must("proj1", "list", "--mine"); out != "nothing open\n" {
+		t.Fatalf("answered ask still listed: %s", out)
+	}
+	f.refused("proj1", "already closed", "answer", id, "again")
+}
+
+func TestDeferRefusesWhatCouldNeverClose(t *testing.T) {
+	f := newFixture(t)
+	f.refused("proj1", "must name the event", "defer", "rerun bench", "--when", "later", "--days", "7")
+	f.refused("proj1", "--days 3..30 is required", "defer", "rerun bench", "--when", "after PR 3 merges")
+	f.refused("proj1", "--days is 3..30", "defer", "rerun bench", "--when", "after PR 3 merges", "--days", "60")
+	f.refused("proj1", "pr-merged:<owner/repo>#<n>", "defer", "rerun bench", "--when", "after PR 3 merges", "--check", "pr-merged:3")
+	f.refused("proj1", "shell metacharacter", "defer", "x", "--when", "after y", "--check", "file:/tmp/a;rm")
+	f.refused("proj1", "no --why", "add", "Which port?")
+	out := f.must("proj1", "defer", "rerun bench", "--when", "after PR 3 merges", "--days", "14")
+	if !strings.Contains(out, "expires 2026-12-15") {
+		t.Fatalf("defer: %s", out)
+	}
+}
+
+func TestCloseIsScopedToTheProjectItCameFrom(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj2", "defer", "tidy docs", "--when", "after the rename lands", "--days", "5"))
+	if out := f.must("proj2", "list"); !strings.Contains(out, id+" · proj2") {
+		t.Fatalf("an unsorted project's item is not listed under it: %s", out)
+	}
+	f.refused("proj1", "belongs to proj2", "done", id)
+	f.refused("proj2", "needs a reason", "drop", id)
+	f.must("proj1", "drop", id, "superseded by the new docs site", "--project", "proj2")
+	if out := f.must("proj2", "list"); out != "nothing open\n" {
+		t.Fatalf("dropped item still open: %s", out)
+	}
+}
+
+func TestOutsideAProjectIsRefused(t *testing.T) {
+	f := newFixture(t)
+	c := exec.Command(asksBin, "list")
+	c.Dir, c.Env = f.dir, append(os.Environ(), f.env...)
+	if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "not inside a project") {
+		t.Fatalf("outside a project: %v %s", err, out)
+	}
+	f.refused("proj1", "holds projects but is not one", "list", "--project", "group")
+	f.refused("proj1", "no project directory", "list", "--project", "nowhere")
+}
+
+// A repository under a group directory is its own project, and a linked
+// worktree of it shares that project with the main checkout.
+func TestAWorktreeSharesItsRepositorysProject(t *testing.T) {
+	f := newFixture(t)
+	repo := filepath.Join(f.root, "group", "app")
+	gitRepo(t, repo)
+	run(t, repo, nil, "git", "worktree", "add", "-q", filepath.Join(f.root, "group", "moon"))
+	id := idOf(t, f.must("group/moon", "add", "Which model?", "--why", "the router waits", "--due", "2026-11-20", "--default", "no change"))
+	main := idOf(t, f.must("group/app", "add", "Which region?", "--why", "the move waits", "--default", "no change"))
+	if out := f.must("group/app", "list"); !strings.Contains(out, id+" · app/moon") || !strings.Contains(out, "PAST DUE 2026-11-20") || !strings.Contains(out, main+" · app/main") {
+		t.Fatalf("the main checkout does not see the worktree's ask, its worktree or its past due date: %s", out)
+	}
+	// Each checkout lists its own asks; another worktree's shows only once past due.
+	if out := f.hook("group/moon"); !strings.Contains(out, id+" [moon]") || strings.Contains(out, main) || !strings.Contains(out, "omitted: 1 more asks") {
+		t.Fatalf("moon's hook does not lead with moon's ask: %s", out)
+	}
+	if out := f.hook("group/app"); strings.Index(out, main) > strings.Index(out, id) || strings.Index(out, main) < 0 { // moon's is past due, so it shows second
+		t.Fatalf("the main checkout's hook does not lead with its own ask: %s", out)
+	}
+	f.must("group/app", "done", id)
+	f.refused("group", "holds projects but is not one", "list")
+}
+
+// With no ASKS_ROOT the project is the repository's directory name, wherever
+// it sits, and a repository with one checkout tags no worktree.
+func TestWithoutARootTheProjectIsTheRepository(t *testing.T) {
+	f := newFixture(t)
+	repo := filepath.Join(f.dir, "src", "myapp")
+	gitRepo(t, repo)
+	env := slices.DeleteFunc(slices.Clone(f.env), func(kv string) bool { return strings.HasPrefix(kv, "ASKS_ROOT=") })
+	asks := func(dir string, args ...string) (string, bool) {
+		c := exec.Command(asksBin, args...)
+		c.Dir, c.Env = dir, append(os.Environ(), env...)
+		out, err := c.CombinedOutput()
+		return string(out), err == nil
+	}
+	out, ok := asks(repo, "defer", "write the docs", "--when", "after the API settles", "--days", "7")
+	if !ok {
+		t.Fatalf("defer: %s", out)
+	}
+	id := idOf(t, out)
+	if out, _ := asks(repo, "list"); !strings.Contains(out, id+" · myapp · ") {
+		t.Fatalf("list: %s", out)
+	}
+	if out, ok := asks(f.dir, "list"); ok || !strings.Contains(out, "not inside a git repository") {
+		t.Fatalf("outside git: %v %s", ok, out)
+	}
+}
+
+func gitRepo(t *testing.T, dir string) {
+	t.Helper()
+	os.MkdirAll(dir, 0o755)
+	run(t, dir, nil, "git", "init", "-q", "-b", "main")
+	run(t, dir, nil, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+}
+
+func TestSweepClosesWhatItsCheckSettled(t *testing.T) {
+	f := newFixture(t)
+	marker := filepath.Join(f.dir, "landed")
+	id := idOf(t, f.must("proj1", "defer", "announce it", "--when", "once the file lands", "--check", "file:"+marker))
+	if out := f.must("proj1", "sweep", "--local"); !strings.Contains(out, "0 closed by check") {
+		t.Fatalf("sweep before: %s", out)
+	}
+	os.WriteFile(marker, nil, 0o644)
+	if out := f.must("proj1", "sweep", "--local"); !strings.Contains(out, "closed "+id+" by check") {
+		t.Fatalf("sweep after: %s", out)
+	}
+	if out := f.must("proj1", "list"); out != "nothing open\n" {
+		t.Fatalf("settled item still open: %s", out)
+	}
+}
+
+func TestTenWritersGetTenNumbers(t *testing.T) {
+	f := newFixture(t)
+	var wg sync.WaitGroup
+	outs := make([]string, 10)
+	oks := make([]bool, 10)
+	for i := range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			outs[i], oks[i] = f.asks("proj1", "defer", fmt.Sprintf("job %d", i), "--when", "after the freeze", "--days", "7")
+		}()
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	for i := range 10 {
+		if !oks[i] {
+			t.Fatalf("writer %d failed: %s", i, outs[i])
+		}
+		seen[idOf(t, outs[i])] = true
+	}
+	list := f.must("proj1", "list")
+	if len(seen) != 10 || strings.Count(list, "\n") != 10 {
+		t.Fatalf("want 10 distinct ids and 10 listed, got %v\n%s", seen, list)
+	}
+}
+
+func TestAWriteWhileTheRemoteIsDownIsSpooledAndReplayed(t *testing.T) {
+	f := newFixture(t)
+	remote := run(t, f.clone, nil, "git", "remote", "get-url", "origin")
+	run(t, f.clone, nil, "git", "remote", "set-url", "origin", filepath.Join(f.dir, "gone.git"))
+	if out := f.must("proj1", "defer", "retry me", "--when", "after the outage", "--days", "4"); !strings.HasPrefix(out, "spooled") {
+		t.Fatalf("want spooled, got %s", out)
+	}
+	run(t, f.clone, nil, "git", "remote", "set-url", "origin", remote)
+	f.must("proj2", "defer", "second", "--when", "after the outage", "--days", "4")
+	list := f.must("proj1", "list", "--all")
+	if !strings.Contains(list, "retry me") || !strings.Contains(list, "second") {
+		t.Fatalf("spooled write not replayed: %s", list)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.dir, "state", "spool.jsonl")); len(b) != 0 {
+		t.Fatalf("spool not emptied: %s", b)
+	}
+}
+
+// One clone per host is the supported setup. A second clone writing as the
+// same identity forks its lane; tafereel's sync refuses with "lane forked"
+// and keeps the clone's own events. What the wrapper owes is
+// distinct numbers, and that refusal reaching whoever runs asks there.
+func TestASecondCloneGetsItsOwnNumberAndIsToldItForked(t *testing.T) {
+	f := newFixture(t)
+	f.must("proj1", "defer", "first", "--when", "after x", "--days", "4")
+	second := filepath.Join(f.dir, "clone2")
+	run(t, f.dir, nil, "git", "clone", "-q", filepath.Join(f.dir, "remote.git"), second)
+	g := *f
+	g.env = append(append([]string{}, f.env...), "ASKS_CLONE="+second)
+	a := idOf(t, g.must("proj1", "defer", "from the second clone", "--when", "after x", "--days", "4"))
+	b := idOf(t, f.must("proj1", "defer", "third", "--when", "after x", "--days", "4"))
+	if a == b || a == "L-1" || b == "L-1" {
+		t.Fatalf("numbers reused: second clone %s, first clone %s", a, b)
+	}
+	f.must("proj1", "doctor")
+	g.refused("proj1", "forked", "doctor")
+}
+
+func (f *fixture) hook(p string) string {
+	c := exec.Command(asksBin, "hook")
+	c.Env = append(os.Environ(), f.env...)
+	c.Stdin = strings.NewReader(`{"cwd":"` + filepath.Join(f.root, p) + `"}`)
+	out, err := c.CombinedOutput()
+	if err != nil {
+		f.t.Fatalf("hook exited %v: %s", err, out)
+	}
+	return string(out)
+}
+
+func TestTheHookShowsOnlyThisProjectAndTellsThePersonOnce(t *testing.T) {
+	f := newFixture(t)
+	f.must("proj1", "sweep", "--local")
+	if out := f.hook("proj1"); out != "" {
+		t.Fatalf("nothing open, fresh sweep: want silence, got %q", out)
+	}
+	a := idOf(t, f.must("proj1", "add", "Which port?", "--why", "the deploy waits", "--default", "no change"))
+	for i := range 5 {
+		f.must("proj1", "defer", fmt.Sprintf("job %d", i), "--when", "after the freeze", "--days", fmt.Sprint(5+i))
+	}
+	f.must("proj2", "defer", "elsewhere", "--when", "after the freeze", "--days", "9")
+	out := f.hook("proj1")
+	for _, want := range []string{"asks for proj1: 1 open for pat, 5 loose ends", a + " · ", "job 0", "omitted: 2 more", "asks: 1 for pat"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("hook missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "elsewhere") || strings.Contains(out, "job 4") {
+		t.Fatalf("hook shows another project's item or more than 3 loose ends:\n%s", out)
+	}
+	if out := f.hook("proj2"); strings.Contains(out, "asks: 1 for pat") {
+		t.Fatalf("person line repeated with nothing changed:\n%s", out)
+	}
+	if out := f.hook(".."); out != "" {
+		t.Fatalf("outside a project with nothing new: want silence, got %q", out)
+	}
+	f.env = append(f.env, "ASKS_CLONE="+filepath.Join(f.dir, "missing"))
+	if out := f.hook("proj1"); out != "" {
+		t.Fatalf("broken workspace: want silence, got %q", out)
+	}
+}
+
+// A project with many worktrees can hold many asks; a session opens on its
+// own worktree's, capped, plus other worktrees' past-due ones, and a count of
+// the rest.
+func TestTheHookCapsAProjectsAsks(t *testing.T) {
+	f := newFixture(t)
+	repo := filepath.Join(f.root, "group", "app")
+	gitRepo(t, repo)
+	run(t, repo, nil, "git", "worktree", "add", "-q", filepath.Join(f.root, "group", "feature"))
+	for i := range 12 {
+		f.must("group/app", "add", fmt.Sprintf("Main question %d?", i), "--why", "context", "--due", "2026-12-20")
+	}
+	f.must("group/feature", "add", "Feature question?", "--why", "context", "--due", "2026-12-20")
+	f.must("group/feature", "add", "Feature question two?", "--why", "context", "--due", "2026-12-21")
+	f.must("group/app", "add", "Overdue hotfix question?", "--why", "context", "--worktree", "hotfix", "--due", "2026-11-25")
+	allID := idOf(t, f.must("group/app", "add", "Question for every worktree?", "--why", "every worktree waits", "--worktree", "all", "--default", "no change"))
+	out := f.hook("group/feature")
+	if !strings.Contains(out, allID+" [all]") {
+		t.Fatalf("feature's hook hides the ask for every worktree:\n%s", out)
+	}
+	if !strings.Contains(out, "Feature question?") || !strings.Contains(out, "Overdue hotfix question?") ||
+		strings.Contains(out, "Main question") || !strings.Contains(out, "omitted: 12 more asks · asks list --worktree feature") ||
+		strings.Index(out, "Feature question two?") > strings.Index(out, allID) {
+		t.Fatalf("feature's hook:\n%s", out)
+	}
+	if out := f.hook("group/app"); strings.Count(out, "Main question") != 8 || !strings.Contains(out, allID) || !strings.Contains(out, "omitted: 6 more asks") {
+		t.Fatalf("the main checkout's hook:\n%s", out)
+	}
+	if out := f.must("group/feature", "list", "--worktree", "feature"); strings.Count(out, "\n") != 2 {
+		t.Fatalf("list --worktree feature:\n%s", out)
+	}
+}
+
+func TestEveryAskGetsADueDateAndNeedsNoDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		refuse  string // a refusal containing this, or "" when the add succeeds
+		wantDue string
+	}{
+		{"no default is filed", []string{"add", "Which port?", "--why", "the deploy waits"}, "", "due 2026-12-08"},
+		{"no why is refused", []string{"add", "Which port?", "--default", "8080"}, "no --why", ""},
+		{"no due date means seven days out", []string{"add", "Which port?", "--why", "the deploy waits", "--default", "8080"}, "", "due 2026-12-08"},
+		{"an explicit due date wins", []string{"add", "Which port?", "--why", "the deploy waits", "--default", "8080", "--due", "2026-12-03"}, "", "due 2026-12-03"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			if tc.refuse != "" {
+				f.refused("proj1", tc.refuse, tc.args...)
+				if out := f.must("proj1", "list"); !strings.Contains(out, "nothing open") {
+					t.Fatalf("a refused add filed something: %s", out)
+				}
+				return
+			}
+			f.must("proj1", tc.args...)
+			if out := f.must("proj1", "list"); !strings.Contains(out, tc.wantDue) {
+				t.Fatalf("want %q in the list: %s", tc.wantDue, out)
+			}
+		})
+	}
+}
+
+func TestSweepAppliesTheDefaultOnlyToAnAskPastDueWithOne(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		add      []string
+		applied  bool
+		wantOpen bool
+	}{
+		{"past due with a default is answered", []string{"--due", "2026-11-20", "--default", "use 8080"}, true, false},
+		{"not yet due is left", []string{"--due", "2026-12-05", "--default", "use 8080"}, false, true},
+		{"due today is left", []string{"--due", "2026-12-01", "--default", "use 8080"}, false, true},
+		{"past due but held is left", []string{"--due", "2026-11-20", "--default", "use 8080", "--hold"}, false, true},
+		{"past due with no default is left", []string{"--due", "2026-11-20"}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			id := idOf(t, f.must("proj1", append([]string{"add", "Which port?", "--why", "the deploy waits"}, tc.add...)...))
+			out := f.must("proj1", "sweep", "--local")
+			if got := strings.Contains(out, "defaulted "+id); got != tc.applied {
+				t.Fatalf("applied=%v, want %v: %s", got, tc.applied, out)
+			}
+			open := strings.Contains(f.must("proj1", "list", "--all"), id+" · ")
+			if open != tc.wantOpen {
+				t.Fatalf("open=%v, want %v: %s", open, tc.wantOpen, out)
+			}
+			if tc.applied {
+				got := f.must("proj1", "list", "--defaulted")
+				if !strings.Contains(got, id) || !strings.Contains(got, "DEFAULTED use 8080") {
+					t.Fatalf("list --defaulted does not show the applied default: %s", got)
+				}
+				if _, ok := f.asks("proj1", "answer", id, "again"); ok {
+					t.Fatal("a defaulted ask was still open to answer")
+				}
+			}
+		})
+	}
+}
+
+func TestAHeldAskPastDueShowsAsOverdueAtTheTopAndStaysOpen(t *testing.T) {
+	f := newFixture(t)
+	other := idOf(t, f.must("proj1", "add", "Older plain ask?", "--why", "x", "--default", "y", "--due", "2026-11-01"))
+	held := idOf(t, f.must("proj1", "add", "Spend 500 on the license?", "--why", "the purchase waits", "--default", "no", "--due", "2026-11-25", "--hold"))
+	soon := idOf(t, f.must("proj1", "add", "Held but not due?", "--why", "x", "--default", "no", "--due", "2026-12-20", "--hold"))
+	list := f.must("proj1", "list")
+	if !strings.Contains(list, held+" · proj1 · ") || !strings.Contains(list, "OVERDUE (held for pat) 2026-11-25") {
+		t.Fatalf("a held ask past due is not marked overdue: %s", list)
+	}
+	if strings.Index(list, held) > strings.Index(list, other) {
+		t.Fatalf("the overdue held ask is not first: %s", list)
+	}
+	if strings.Contains(strings.SplitN(list, soon, 2)[1], "OVERDUE") {
+		t.Fatalf("a held ask not yet due shows as overdue: %s", list)
+	}
+	f.must("proj1", "sweep", "--local")
+	if after := f.must("proj1", "list"); !strings.Contains(after, held) || !strings.Contains(after, soon) || strings.Contains(after, other) {
+		t.Fatalf("sweep should apply only the plain default: %s", after)
+	}
+	if out := f.hook("proj1"); !strings.Contains(out, "OVERDUE (held for pat)") {
+		t.Fatalf("the SessionStart hook does not show the overdue held ask: %s", out)
+	}
+}
+
+// An ask filed with --task names the task in another workspace it blocks:
+// its answer, or the default the sweep applies, is posted there as a
+// comment, which is what brings a task given back for a person's answer
+// back to the agents. A workspace the links file lacks is refused at add.
+func TestAnAnswerIsPostedOnTheTaskItBlocks(t *testing.T) {
+	f := newFixture(t)
+	tf := tafereelBin(t)
+	links := filepath.Join(f.dir, "links")
+	os.WriteFile(links, []byte("work "+f.clone+" asks@pat "+filepath.Join(f.dir, "keys", "asks.key")+" "+filepath.Join(f.dir, "keys", "roots")+"\n"), 0o600)
+	f.env = append(f.env, "ASKS_LINKS="+links)
+	for _, id := range []string{"blocked", "blocked-too", "blocked-later"} {
+		run(t, f.dir, nil, tf, "file", "-repo", f.clone, "-as", "asks@pat", "-key", filepath.Join(f.dir, "keys", "asks.key"), "-roots", filepath.Join(f.dir, "keys", "roots"),
+			"-task", id, "-objective", "proj1", "-section", "spec=Waits on the owner")
+	}
+	f.refused("proj1", "no workspace", "add", "Which port?", "--why", "w", "--default", "d", "--task", "elsewhere:blocked")
+	f.refused("proj1", "WORKSPACE:ID", "add", "Which port?", "--why", "w", "--default", "d", "--task", "work")
+	id := idOf(t, f.must("proj1", "add", "Which port?", "--why", "the deploy waits", "--default", "use 8080", "--task", "work:blocked"))
+	if out := f.must("proj1", "answer", id, "use 9090"); !strings.Contains("\n"+out, "\nposted to work:blocked\n") {
+		t.Fatalf("answer: %s", out)
+	}
+	late := idOf(t, f.must("proj1", "add", "Which region?", "--why", "the deploy waits", "--default", "eu-west-3", "--due", "2026-11-20", "--task", "work:blocked-too"))
+	if out := f.must("proj1", "sweep", "--local"); !strings.Contains("\n"+out, "\nposted to work:blocked-too\n") {
+		t.Fatalf("sweep: %s", out)
+	}
+	// An ask filed without --task is linked afterwards, once.
+	later := idOf(t, f.must("proj1", "add", "Which zone?", "--why", "the deploy waits", "--default", "a"))
+	f.refused("proj1", "no workspace", "link", later, "elsewhere:blocked-later")
+	f.must("proj1", "link", later, "work:blocked-later")
+	f.refused("proj1", "already linked", "link", later, "work:blocked")
+	if out := f.must("proj1", "answer", later, "zone b"); !strings.Contains("\n"+out, "\nposted to work:blocked-later\n") {
+		t.Fatalf("answer after link: %s", out)
+	}
+	for task, want := range map[string]string{"blocked": "use 9090", "blocked-too": "default applies: eu-west-3", "blocked-later": "zone b"} {
+		out := run(t, f.dir, nil, tf, "export", "-repo", f.clone, "-as", "pat", "-key", filepath.Join(f.dir, "person.key"), "-roots", filepath.Join(f.dir, "roots"), "-local", "-task", task)
+		if !strings.Contains(out, want) || !strings.Contains(out, `"by":"asks@pat"`) {
+			t.Fatalf("%s has no comment from asks@pat with %q (%s, %s):\n%s", task, want, id, late, out)
+		}
+	}
+}

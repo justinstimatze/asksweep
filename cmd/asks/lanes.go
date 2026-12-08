@@ -1,0 +1,118 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// reachable checks the remote answers before a write, so a write that
+// cannot be published is spooled before anything is written. Publishing a
+// lane and refusing a forked one are tafereel's: its sync before every write
+// pushes this clone's pending events and fails with "lane forked" when another
+// clone wrote as the same agent.
+func (w *ws) reachable() error {
+	out, err := exec.Command("git", "-C", w.c.clone, "ls-remote", "--exit-code", "origin", "refs/tafereel/policy*").CombinedOutput()
+	if err != nil {
+		return errDown{msg: firstLine(strings.TrimSpace(string(out)))}
+	}
+	return nil
+}
+
+func firstLine(s string) string { l, _, _ := strings.Cut(s, "\n"); return l }
+
+// doctor makes the clone if it is missing, then repairs what lanes can.
+func (w *ws) doctor() (string, error) {
+	if _, err := os.Stat(w.c.clone); os.IsNotExist(err) {
+		return "", fmt.Errorf("no clone at %s; re-run setup/setup-workspace.sh, which clones it", w.c.clone)
+	}
+	if _, err := w.tf("sync", "asks"); err != nil {
+		return "", fmt.Errorf("sync failed: %w", err)
+	}
+	n := w.spoolLen()
+	w.replay()
+	return fmt.Sprintf("ok: synced with the remote; spool %d before, %d after\n", n, w.spoolLen()), nil
+}
+
+type spooled struct {
+	Cmd     string   `json:"cmd"`
+	Args    []string `json:"args"`
+	Project string   `json:"project"`
+	At      int64    `json:"at"`
+}
+
+func (w *ws) spoolPath() string { return filepath.Join(w.c.state, "spool.jsonl") }
+
+func (w *ws) spool(cmd string, args []string, proj string) error {
+	if err := os.MkdirAll(w.c.state, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(w.spoolPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(spooled{cmd, args, proj, time.Now().Unix()})
+	_, err = f.Write(append(b, '\n'))
+	return err
+}
+
+func (w *ws) spoolLen() int {
+	b, _ := os.ReadFile(w.spoolPath())
+	return strings.Count(string(b), "\n")
+}
+
+// replay runs each spooled write once more, under the spool's lock. A write
+// that is still unreachable stays; one that ran or was refused leaves, and a
+// refusal is kept in spool.rejected with its reason.
+func (w *ws) replay() {
+	f, err := os.OpenFile(w.spoolPath(), os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
+		return
+	}
+	raw, _ := os.ReadFile(w.spoolPath())
+	var keep []string
+	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var s spooled
+		if l == "" || json.Unmarshal([]byte(l), &s) != nil {
+			continue
+		}
+		args := s.Args
+		if s.Project != "" {
+			args = append(args, "--project", s.Project)
+		}
+		_, err := dispatch(w.c, s.Cmd, args, false)
+		var down errDown
+		switch {
+		case err == nil:
+		case asDown(err, &down):
+			keep = append(keep, l)
+		default:
+			if r, ferr := os.OpenFile(filepath.Join(w.c.state, "spool.rejected"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); ferr == nil {
+				fmt.Fprintf(r, "%s\t%s\n", l, err)
+				r.Close()
+			}
+		}
+	}
+	out := strings.Join(keep, "\n")
+	if out != "" {
+		out += "\n"
+	}
+	_ = f.Truncate(0)
+	_, _ = f.WriteAt([]byte(out), 0)
+}
+
+func asDown(err error, d *errDown) bool { return errors.As(err, d) }
