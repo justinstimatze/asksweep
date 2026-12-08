@@ -1,14 +1,16 @@
 # asksweep
 
-`asks` keeps a list, per project, of the decisions your coding agent is waiting on you for and the
-work it put off, and closes each item by itself when the thing it was waiting for happens: a file
-appears, a pull request merges, a secret gets set. It is for people who run Claude Code or a
+`asks` keeps a per-project list of what your coding agent is waiting on: decisions only you can
+make, and work it put off. Each item closes by itself when the thing it was waiting for happens: a
+file appears, a pull request merges, a secret gets set. It is for people who run Claude Code or a
 similar agent across several projects and lose these in chat that has scrolled away.
 
 An agent that hits a decision it can't make, or a job it can't do yet, usually says so once in
-chat. With `asks`, it files the item first. The next session in that project opens on the open
-items, and you can answer from any session. An ask you never answer is settled with the default it
-was filed with, so nothing waits on you forever.
+chat. With `asks`, it files the item first: an **ask** is a question for you, and a **loose end** is
+work put off until some event. The next session in that project opens on the open items, and you
+can answer from any session. An ask you never answer settles to the default it was filed with once
+it is past due, so nothing waits on you forever; an ask added with `--hold` never settles on its
+own and stays yours to answer.
 
 ```
 $ asks add "Postgres or SQLite?" --why "the schema waits on it" --default "SQLite"
@@ -20,28 +22,34 @@ A-1 · myapp · 0d · due 2026-12-15 · Postgres or SQLite?
 L-2 · myapp · 0d · check file:~/src/myapp/docs/index.md · Publish the docs (when: once docs/index.md exists)
 ```
 
-Two programs live here. `asks` stores items in [tafereel](https://github.com/justinstimatze/tafereel),
-a git-backed tracker, and needs it installed. `asksweep` needs nothing: it runs the same checks
-over a plain markdown file (see [below](#asksweep-the-same-checks-on-a-markdown-file)).
+`alice` is the person asks are for: `ASKS_PERSON`, by default your login name. A **sweep**
+(`asks sweep`, run by hand or from cron) runs each item's check and closes the ones whose check
+passes, here L-2 once the file exists, and applies the default of each ask that is past due.
+
+`asks` stores items in [tafereel](https://github.com/justinstimatze/tafereel), a tracker that
+keeps its data in a git repository, and needs it installed. `asksweep`, the other program in this
+repository, needs nothing: it runs the same checks over a plain markdown file (see
+[below](#asksweep-the-same-checks-on-a-markdown-file)).
 
 ## Install
 
 Requires Go 1.26 or later, git, [jq](https://jqlang.github.io/jq/) only for the optional
-`setup-objectives.sh`, and [tafereel](https://github.com/justinstimatze/tafereel), the git-backed
-tracker `asks` stores items in. Linux or macOS.
+`setup-objectives.sh`, and tafereel. Linux or macOS.
 
-    go install github.com/justinstimatze/tafereel/cmd/tafereel@latest
-    go install github.com/justinstimatze/asksweep/cmd/asks@latest
-    go install github.com/justinstimatze/asksweep/cmd/asksweep@latest   # optional, see below
+The setup script is not installed by `go install`, so clone the repository first:
 
-or `make install` from a clone, which stamps the version from the git tag. Then make the
-workspace once:
+    go install github.com/justinstimatze/tafereel/cmd/tafereel@v0.2.8
+    git clone https://github.com/justinstimatze/asksweep && cd asksweep
+    make install        # installs asks and asksweep, with the version from the git tag
+
+Then, before the first `asks add`, make the workspace once:
 
     ./setup/setup-workspace.sh
 
 It makes a person key if you have none, a local workspace repository (set `ASKS_REMOTE` to a
 private git remote to share one across machines), a clone of it, and two agent keys: `asks@<you>`
-files and closes items, `sweep@<you>` runs the sweep. It prints the keys to back up.
+files and closes items, `sweep@<you>` runs the sweep. It prints the keys to back up. Until it has
+run, `asks add` and the other commands fail and say to run it.
 
 ## Quickstart
 
@@ -110,8 +118,8 @@ tafereel binary):
 
 `asks done` and `asks drop` refuse another project's items unless given `--project NAME`. Every
 close records the project it came from and the absolute path of the checkout (or directory) it was
-run in. That path is written into the workspace history, so anyone who shares the workspace through
-`ASKS_REMOTE` can read it.
+run in. Anyone who shares the workspace through `ASKS_REMOTE` can read that path in the workspace
+history.
 
 ## Check kinds
 

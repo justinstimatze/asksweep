@@ -98,6 +98,12 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	if cmd == "doctor" {
 		return w.doctor()
 	}
+	// Without a workspace clone every write would look like an unreachable
+	// remote and be spooled, and the spool would replay it as a duplicate of
+	// the same write made again after setup.
+	if _, err := os.Stat(c.clone); os.IsNotExist(err) {
+		return "", fmt.Errorf("no asks workspace at %s: run setup/setup-workspace.sh from a clone of github.com/justinstimatze/asksweep, then retry", c.clone)
+	}
 	if cmd != "list" && cmd != "sweep" && spool {
 		w.replay()
 	}
