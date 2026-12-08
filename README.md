@@ -145,7 +145,18 @@ than being one, so `$ASKS_ROOT/work/api` is project `api` with `ASKS_GROUPS=work
 
 ## Config
 
-Every setting is an environment variable, and none is required.
+Every setting is an environment variable, and none is required. Settings can also live in a
+config file, one `KEY=value` per line, so cron, hooks and shells all read the same values without
+each exporting them. The file is `$ASKS_CONFIG`, else `$XDG_CONFIG_HOME/asks/config`, else
+`~/.config/asks/config`. An environment variable overrides the file, a value starting with `~/`
+is under your home directory, and lines starting with `#` are comments:
+
+```
+ASKS_PERSON=robin
+ASKS_TAFEREEL=~/go/bin/tafereel
+ASKS_ROOT=~/code
+ASKS_GROUPS=work
+```
 
 | variable        | default                              | what it is                                                    |
 | --------------- | ------------------------------------ | ------------------------------------------------------------- |
