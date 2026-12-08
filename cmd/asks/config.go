@@ -21,8 +21,12 @@ type cfg struct {
 
 func config() cfg {
 	home, _ := os.UserHomeDir()
+	file := readConfigFile(configPath(home), home)
 	env := func(k, d string) string {
 		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		if v := file[k]; v != "" {
 			return v
 		}
 		return d
@@ -32,12 +36,12 @@ func config() cfg {
 		clone:    env("ASKS_CLONE", filepath.Join(home, ".local/share/tafereel/asks")),
 		keys:     env("ASKS_KEYS", filepath.Join(home, ".config/tafereel/asks")),
 		person:   env("ASKS_PERSON", defaultPerson()),
-		root:     os.Getenv("ASKS_ROOT"),
+		root:     env("ASKS_ROOT", ""),
 		state:    env("ASKS_STATE", filepath.Join(home, ".local/state/asks")),
 		links:    env("ASKS_LINKS", filepath.Join(home, ".config/tafereel/asks/links")),
 		today:    time.Now(),
 	}
-	for _, g := range strings.Split(os.Getenv("ASKS_GROUPS"), ",") {
+	for _, g := range strings.Split(env("ASKS_GROUPS", ""), ",") {
 		if g = strings.TrimSpace(g); g != "" {
 			c.groups = append(c.groups, g)
 		}
@@ -47,6 +51,53 @@ func config() cfg {
 	}
 	c.today = time.Date(c.today.Year(), c.today.Month(), c.today.Day(), 0, 0, 0, 0, time.Local)
 	return c
+}
+
+// configKeys are the settings the config file may hold; the environment
+// overrides each one.
+var configKeys = []string{"ASKS_TAFEREEL", "ASKS_CLONE", "ASKS_KEYS", "ASKS_PERSON", "ASKS_ROOT",
+	"ASKS_GROUPS", "ASKS_STATE", "ASKS_LINKS"}
+
+// configPath is $ASKS_CONFIG, else $XDG_CONFIG_HOME/asks/config, else
+// ~/.config/asks/config.
+func configPath(home string) string {
+	if p := os.Getenv("ASKS_CONFIG"); p != "" {
+		return p
+	}
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		return filepath.Join(x, "asks", "config")
+	}
+	return filepath.Join(home, ".config", "asks", "config")
+}
+
+// readConfigFile reads KEY=value lines, so cron, hooks and shells share one
+// set of settings without each exporting them. Blank lines and lines
+// starting with # are skipped, a value starting with ~/ is under home, and
+// a key outside configKeys is reported on stderr and ignored. A missing
+// file is no settings.
+func readConfigFile(path, home string) map[string]string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	m := map[string]string{}
+	for i, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !ok || !slices.Contains(configKeys, k) {
+			fmt.Fprintf(os.Stderr, "asks: %s line %d: not a setting (the settings are %s); ignored\n", path, i+1, strings.Join(configKeys, ", "))
+			continue
+		}
+		if rest, ok := strings.CutPrefix(v, "~/"); ok {
+			v = filepath.Join(home, rest)
+		}
+		m[k] = v
+	}
+	return m
 }
 
 // defaultPerson is the login name, lower-cased, when it is a valid id; the

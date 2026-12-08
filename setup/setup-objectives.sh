@@ -10,6 +10,8 @@
 # Same overrides as setup-workspace.sh.
 set -euo pipefail
 
+for v in $(compgen -e | grep '^TAFEREEL_' || true); do unset "$v"; done
+
 PERSON=${PERSON:-$(id -un | tr '[:upper:]' '[:lower:]')}
 TAFEREEL=${TAFEREEL:-tafereel}
 ASKS_CLONE=${ASKS_CLONE:-$HOME/.local/share/tafereel/asks}

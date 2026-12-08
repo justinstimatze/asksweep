@@ -71,7 +71,8 @@ func newFixture(t *testing.T) *fixture {
 	run(t, d, setup, filepath.Join(scripts, "setup-workspace.sh"))
 	run(t, d, setup, filepath.Join(scripts, "setup-objectives.sh"), "proj1")
 	f.env = []string{"ASKS_TAFEREEL=" + tf, "ASKS_CLONE=" + f.clone, "ASKS_KEYS=" + filepath.Join(d, "keys"),
-		"ASKS_PERSON=pat", "ASKS_ROOT=" + f.root, "ASKS_GROUPS=group", "ASKS_STATE=" + filepath.Join(d, "state"), "ASKS_TODAY=2026-12-01"}
+		"ASKS_PERSON=pat", "ASKS_ROOT=" + f.root, "ASKS_GROUPS=group", "ASKS_STATE=" + filepath.Join(d, "state"), "ASKS_TODAY=2026-12-01",
+		"ASKS_CONFIG=" + filepath.Join(d, "config")} // no config file unless a test writes one
 	return f
 }
 
@@ -549,5 +550,40 @@ func TestAnAnswerIsPostedOnTheTaskItBlocks(t *testing.T) {
 		if !strings.Contains(out, want) || !strings.Contains(out, `"by":"asks@pat"`) {
 			t.Fatalf("%s has no comment from asks@pat with %q (%s, %s):\n%s", task, want, id, late, out)
 		}
+	}
+}
+
+// The config file gives cron, hooks and shells the same settings; the
+// environment overrides it, and a line that is not a setting is named and
+// skipped rather than taken.
+func TestTheConfigFileSetsWhatTheEnvironmentLeavesUnset(t *testing.T) {
+	f := newFixture(t)
+	env := slices.DeleteFunc(slices.Clone(f.env), func(kv string) bool {
+		return strings.HasPrefix(kv, "ASKS_PERSON=") || strings.HasPrefix(kv, "ASKS_STATE=")
+	})
+	os.WriteFile(filepath.Join(f.dir, "config"), []byte("# settings\nASKS_PERSON = robin\nASKS_STATE=~/asks-state\nASKS_COLOUR=blue\n"), 0o600)
+	asks := func(extra ...string) string {
+		c := exec.Command(asksBin, "-h")
+		c.Dir, c.Env = filepath.Join(f.root, "proj1"), append(append(os.Environ(), env...), extra...)
+		out, _ := c.CombinedOutput()
+		return string(out)
+	}
+	if out := asks(); !strings.Contains(out, "asks: questions for robin") {
+		t.Fatalf("the config file's person is not used:\n%s", out)
+	}
+	if out := asks("ASKS_PERSON=sam"); !strings.Contains(out, "asks: questions for sam") {
+		t.Fatalf("the environment does not override the config file:\n%s", out)
+	}
+	// -h never reads the state directory, so check the ~/ expansion and the
+	// unknown key through the parser itself.
+	m := readConfigFile(filepath.Join(f.dir, "config"), "/home/robin")
+	if m["ASKS_STATE"] != "/home/robin/asks-state" {
+		t.Fatalf("~/ is not expanded: %q", m["ASKS_STATE"])
+	}
+	if _, ok := m["ASKS_COLOUR"]; ok {
+		t.Fatal("a key that is not a setting was taken")
+	}
+	if out := asks(); !strings.Contains(out, "line 4: not a setting") {
+		t.Fatalf("the unknown key is not named:\n%s", out)
 	}
 }

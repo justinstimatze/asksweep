@@ -16,6 +16,9 @@
 #   TAFEREEL      the tafereel binary       (default: tafereel on PATH)
 set -euo pipefail
 
+# A tafereel session's own settings would point these commands at its workspace.
+for v in $(compgen -e | grep '^TAFEREEL_' || true); do unset "$v"; done
+
 PERSON=${PERSON:-$(id -un | tr '[:upper:]' '[:lower:]')}
 TAFEREEL=${TAFEREEL:-tafereel}
 ASKS_CLONE=${ASKS_CLONE:-$HOME/.local/share/tafereel/asks}
