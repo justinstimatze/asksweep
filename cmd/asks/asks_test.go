@@ -319,6 +319,23 @@ func TestAWriteWhileTheRemoteIsDownIsSpooledAndReplayed(t *testing.T) {
 	}
 }
 
+func TestAWriteBeforeSetupIsRefusedNotSpooled(t *testing.T) {
+	f := newFixture(t)
+	env := f.env
+	f.env = append(slices.Clone(env), "ASKS_CLONE="+filepath.Join(f.dir, "not-set-up"))
+	f.refused("proj1", "run setup/setup-workspace.sh", "add", "Postgres or SQLite?", "--why", "the schema waits on it")
+	if _, err := os.Stat(filepath.Join(f.dir, "state", "spool.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("a write before setup was spooled: %v", err)
+	}
+	f.env = env
+	if id := idOf(t, f.must("proj1", "add", "Postgres or SQLite?", "--why", "the schema waits on it")); id != "A-1" {
+		t.Fatalf("first ask after setup is %s, want A-1", id)
+	}
+	if list := f.must("proj1", "list"); strings.Count(list, "Postgres or SQLite?") != 1 {
+		t.Fatalf("want the ask listed once, got:\n%s", list)
+	}
+}
+
 // One clone per host is the supported setup. A second clone writing as the
 // same identity forks its lane; tafereel's sync refuses with "lane forked"
 // and keeps the clone's own events. What the wrapper owes is
