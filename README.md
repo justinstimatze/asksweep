@@ -1,18 +1,34 @@
 # asksweep
 
-A command-line list, per project, of the questions a coding agent needs a person to decide
-(asks) and the work it deferred (loose ends), for [Claude Code](https://docs.claude.com/en/docs/claude-code)
-and similar agents. Each item names what would settle it, and a sweep closes the ones whose check
-now passes, answers overdue asks with the default they were filed with, and expires the rest.
+`asks` keeps a list, per project, of the decisions your coding agent is waiting on you for and the
+work it put off, and closes each item by itself when the thing it was waiting for happens: a file
+appears, a pull request merges, a secret gets set. It is for people who run Claude Code or a
+similar agent across several projects and lose these in chat that has scrolled away.
 
 An agent that hits a decision it can't make, or a job it can't do yet, usually says so once in
-chat, and the note scrolls away. With `asks`, it files the item before it mentions it. The next
-session in that project opens on the open items, and the person can answer from any session.
+chat. With `asks`, it files the item first. The next session in that project opens on the open
+items, and you can answer from any session. An ask you never answer is settled with the default it
+was filed with, so nothing waits on you forever.
+
+```
+$ asks add "Postgres or SQLite?" --why "the schema waits on it" --default "SQLite"
+ok A-1 (myapp), asked alice
+$ asks defer "Publish the docs" --when "once docs/index.md exists" --check file:~/src/myapp/docs/index.md
+ok L-2, closes when file:~/src/myapp/docs/index.md passes
+$ asks list
+A-1 · myapp · 0d · due 2026-12-15 · Postgres or SQLite?
+L-2 · myapp · 0d · check file:~/src/myapp/docs/index.md · Publish the docs (when: once docs/index.md exists)
+```
+
+Two programs live here. `asks` stores items in [tafereel](https://github.com/justinstimatze/tafereel),
+a git-backed tracker, and needs it installed. `asksweep` needs nothing: it runs the same checks
+over a plain markdown file (see [below](#asksweep-the-same-checks-on-a-markdown-file)).
 
 ## Install
 
-Requires Go 1.26 or later, git, and [tafereel](https://github.com/justinstimatze/tafereel), the
-git-backed tracker `asks` stores items in. Linux or macOS.
+Requires Go 1.26 or later, git, [jq](https://jqlang.github.io/jq/) only for the optional
+`setup-objectives.sh`, and [tafereel](https://github.com/justinstimatze/tafereel), the git-backed
+tracker `asks` stores items in. Linux or macOS.
 
     go install github.com/justinstimatze/tafereel/cmd/tafereel@latest
     go install github.com/justinstimatze/asksweep/cmd/asks@latest
@@ -29,17 +45,17 @@ files and closes items, `sweep@<you>` runs the sweep. It prints the keys to back
 
 ## Quickstart
 
-From inside any git repository:
+From inside any git repository (the project name is the repository's name, `myapp` here), run the
+three commands from the top of this page, then:
 
-    asks add "Postgres or SQLite?" --why "the schema waits on it" --default "SQLite"
-    asks defer "Publish the docs" --when "once docs/index.md exists" --check file:~/src/myapp/docs/index.md
-    asks list
     asks answer A-1 "Postgres"      # from any project
-    asks sweep                      # closes L-2 once the file exists
+    asks sweep                      # nothing closes yet: the file is not there
+    mkdir -p ~/src/myapp/docs && touch ~/src/myapp/docs/index.md
+    asks sweep                      # closes L-2 now that the file exists
 
 `asks list` prints one line per open item:
 
-    A-1 · myapp · 0d · due 2026-12-14 · Postgres or SQLite?
+    A-1 · myapp · 0d · due 2026-12-15 · Postgres or SQLite?
     L-2 · myapp · 0d · check file:~/src/myapp/docs/index.md · Publish the docs (when: once docs/index.md exists)
 
 ## Hooking it into Claude Code
