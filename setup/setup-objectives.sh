@@ -5,7 +5,7 @@
 # under their project in asks. Projects that already have an objective are
 # skipped, so re-running is safe.
 #
-#   ./setup-objectives.sh myapp website dotfiles
+#   ./setup/setup-objectives.sh myapp website dotfiles
 #
 # Same overrides as setup-workspace.sh.
 set -euo pipefail

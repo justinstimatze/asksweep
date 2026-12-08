@@ -54,7 +54,6 @@ type check struct {
 	idx     int // line index in the file as first read
 	line    string
 	cmd     string
-	network bool
 	kind    chk.Kind
 	arg     string
 	refused string // set when the spec names no known kind; never run
@@ -83,7 +82,7 @@ func main() {
 	budget := flag.Duration("budget", 4*time.Second, "total time budget for all checks")
 	netTTL := flag.Duration("net-ttl", 30*time.Minute, "skip a network check that ran within this window")
 	cacheFile := flag.String("cache", filepath.Join(cacheDir, "asksweep", "state.json"), "network-check cache")
-	flag.StringVar(&chk.LinearMCP, "linear-mcp", "", "optional .mcp.json holding a Linear token, used when LINEAR_API_TOKEN is unset")
+	flag.StringVar(&chk.LinearMCP, "linear-mcp", "", "optional .mcp.json holding a Linear token, used when LINEAR_API_TOKEN and LINEAR_API_KEY are unset")
 	showVersion := flag.Bool("version", false, "print version")
 	flag.Parse()
 	if *showVersion {
@@ -138,7 +137,7 @@ func sweep(file, cacheFile string, dry, hook bool, perCheck, budget, netTTL time
 			if k, arg, err := chk.Parse(m[1]); err != nil {
 				c.refused = err.Error()
 			} else {
-				c.kind, c.arg, c.network = k, arg, k.Network
+				c.kind, c.arg = k, arg
 			}
 			checks = append(checks, c)
 		} else if e == nil && isAsk {
@@ -157,7 +156,7 @@ func sweep(file, cacheFile string, dry, hook bool, perCheck, budget, netTTL time
 			continue
 		}
 		key := hash(c.cmd)
-		if c.network {
+		if c.kind.Network {
 			if ent, ok := cache[key]; ok && now.Sub(ent.LastRun) < netTTL {
 				c.result = cached
 				continue

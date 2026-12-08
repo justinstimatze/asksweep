@@ -1,9 +1,8 @@
+// Package checks holds the check kinds that asks and asksweep share. A check
+// is never handed to a shell: each kind validates its argument against a
+// strict pattern and runs a fixed, read-only argv (or an in-process read). A
+// check whose kind is not listed here is a check error and is never run.
 package checks
-
-// The check kinds. asksweep never hands a line's text to a shell: each kind
-// validates its argument against a strict pattern and runs a fixed, read-only
-// argv (or an in-process read). A check whose kind is not listed here is a
-// check error and is never run.
 
 import (
 	"bytes"
@@ -45,6 +44,9 @@ var kinds = map[string]Kind{
 	"pr-merged":    {true, checkPRMerged},
 	"linear-state": {true, checkLinearState},
 }
+
+// order is the one order every listing of the kinds uses.
+var order = []string{"file", "git-contains", "pr-merged", "doppler", "linear-state"}
 
 // usages are kept apart from kinds so the check funcs can quote them.
 var usages = map[string]string{
@@ -119,15 +121,14 @@ func Usage(name string) string { return usages[name] }
 // Menu lists every kind's copyable form, one per line.
 func Menu() string {
 	var b strings.Builder
-	for _, n := range []string{"file", "git-contains", "pr-merged", "doppler", "linear-state"} {
+	for _, n := range order {
 		b.WriteString("  " + usages[n] + "\n")
 	}
 	return b.String()
 }
 
-func KindList() string {
-	return "file, git-contains, doppler, pr-merged, linear-state"
-}
+// KindList names every kind on one line, in the same order as Menu.
+func KindList() string { return strings.Join(order, ", ") }
 
 func expand(p string) string {
 	if strings.HasPrefix(p, "~/") {
@@ -226,7 +227,7 @@ func checkLinearState(ctx context.Context, arg string) (Outcome, string) {
 	}
 	tok := linearAuth()
 	if tok == "" {
-		return Errored, "no Linear token (LINEAR_API_TOKEN or " + LinearMCP + ")"
+		return Errored, "no Linear token (" + linearSources() + ")"
 	}
 	body, _ := json.Marshal(map[string]any{
 		"query":     `query($id:String!){issue(id:$id){state{name}}}`,
@@ -260,6 +261,16 @@ func checkLinearState(ctx context.Context, arg string) (Outcome, string) {
 		}
 	}
 	return Open, ""
+}
+
+// linearSources names where linearAuth looks for a token, for the error
+// shown when it finds none.
+func linearSources() string {
+	s := "LINEAR_API_TOKEN or LINEAR_API_KEY"
+	if LinearMCP != "" {
+		s = "LINEAR_API_TOKEN, LINEAR_API_KEY, or " + LinearMCP
+	}
+	return s
 }
 
 func linearAuth() string {

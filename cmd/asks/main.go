@@ -40,7 +40,7 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
   asks list [--mine | --all] [--worktree NAME]  default: this project's open items; --defaulted: asks closed by their default
   asks sweep [--local]                 as sweep@%[1]s: close items whose check passed or that expired,
                                        and answer asks past their due date with their default
-  asks doctor                          compare the clone's lanes with the remote and repair them
+  asks doctor                          sync the clone with the remote (tafereel sync) and replay the write spool
   asks hook                            SessionStart: this project's open items, read locally; silent on any error
 
 Every command takes --project NAME to act on another project than the git root's.

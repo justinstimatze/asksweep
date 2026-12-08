@@ -151,7 +151,8 @@ func (w *ws) tf(verb, agent string, args ...string) ([]byte, error) {
 	return out, fmt.Errorf("tafereel %s: %v: %s", verb, err, strings.TrimSpace(stderr.String()+" "+string(out)))
 }
 
-// write runs a write verb after checking the lanes against the remote.
+// write runs a write verb after checking that the remote is reachable
+// (git ls-remote).
 func (w *ws) write(verb, agent string, args ...string) error {
 	if err := w.reachable(); err != nil {
 		return err
@@ -462,7 +463,7 @@ func (w *ws) list(proj, worktree string, mine, all, defaulted bool) (string, err
 	for _, t := range tasks {
 		switch {
 		case defaulted:
-			if t.defaulted() && (all || projectOf(t) == proj) && (worktree == "" || t.worktree() == worktree) {
+			if t.defaulted() && (all || mine || projectOf(t) == proj) && (worktree == "" || t.worktree() == worktree) {
 				keep = append(keep, t)
 			}
 		case !t.open():

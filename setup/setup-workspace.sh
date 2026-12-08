@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-time setup of the private tafereel workspace that asks writes to.
 # Run it as yourself: it signs two grants and one objective with your person
-# key, making that key first if you have none. Safe to re-run; every step
-# skips what already exists.
+# key, making that key first if you have none. Safe to re-run: steps 1-4 skip
+# what already exists, and steps 5-6 sign the grants and the objective again.
 #
 # Overrides (all optional):
 #   ASKS_REMOTE   git URL of the workspace (default: a local bare repository,
@@ -96,5 +96,5 @@ only retired and re-granted:
   $PERSON_KEY
   $ASKS_KEYS/asks.key
   $ASKS_KEYS/sweep.key
-Optional: ./setup-objectives.sh <project>...   (one tafereel objective per project)
+Optional: ./setup/setup-objectives.sh <project>...   (one tafereel objective per project)
 DONE

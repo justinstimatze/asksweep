@@ -27,7 +27,8 @@ func (w *ws) reachable() error {
 
 func firstLine(s string) string { l, _, _ := strings.Cut(s, "\n"); return l }
 
-// doctor makes the clone if it is missing, then repairs what lanes can.
+// doctor refuses when the clone is missing (setup makes it), else syncs the
+// clone with the remote and replays the write spool.
 func (w *ws) doctor() (string, error) {
 	if _, err := os.Stat(w.c.clone); os.IsNotExist(err) {
 		return "", fmt.Errorf("no clone at %s; re-run setup/setup-workspace.sh, which clones it", w.c.clone)

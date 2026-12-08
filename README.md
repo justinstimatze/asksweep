@@ -33,9 +33,14 @@ From inside any git repository:
 
     asks add "Postgres or SQLite?" --why "the schema waits on it" --default "SQLite"
     asks defer "Publish the docs" --when "once docs/index.md exists" --check file:~/src/myapp/docs/index.md
-    asks list                       # A-1 · myapp · 0d · due 2026-12-14 · Postgres or SQLite?
+    asks list
     asks answer A-1 "Postgres"      # from any project
     asks sweep                      # closes L-2 once the file exists
+
+`asks list` prints one line per open item:
+
+    A-1 · myapp · 0d · due 2026-12-14 · Postgres or SQLite?
+    L-2 · myapp · 0d · check file:~/src/myapp/docs/index.md · Publish the docs (when: once docs/index.md exists)
 
 ## Hooking it into Claude Code
 
@@ -67,9 +72,13 @@ Then tell the agent when to use it, in `~/.claude/CLAUDE.md`:
   `asks answer <id> "<my answer>"`.
 ```
 
-Run the sweep on a schedule, for example hourly from cron:
+Run the sweep on a schedule, for example hourly from cron. Cron's `PATH` is minimal and does not
+include `~/go/bin`, where `go install` puts both `asks` and `tafereel`, so set it in the crontab
+with a literal path, since cron does not expand `$HOME` there (or point `ASKS_TAFEREEL` at the
+tafereel binary):
 
-    0 * * * * $HOME/go/bin/asks sweep
+    PATH=/home/you/go/bin:/usr/local/bin:/usr/bin:/bin
+    0 * * * * asks sweep
 
 ## Items
 
@@ -84,7 +93,9 @@ Run the sweep on a schedule, for example hourly from cron:
   after which it expires unless touched.
 
 `asks done` and `asks drop` refuse another project's items unless given `--project NAME`. Every
-close records the project and directory it came from.
+close records the project it came from and the absolute path of the checkout (or directory) it was
+run in. That path is written into the workspace history, so anyone who shares the workspace through
+`ASKS_REMOTE` can read it.
 
 ## Check kinds
 
@@ -134,6 +145,8 @@ Every setting is an environment variable, and none is required.
 A write that can't reach the workspace remote is spooled under `ASKS_STATE` and replayed by the
 next write or sweep; `asks doctor` syncs the clone and replays the spool by hand.
 
+`ASKS_TODAY` (a `YYYY-MM-DD` date) is read only so the tests can fix the date; it is not a setting.
+
 ### Posting answers to a blocked task (optional)
 
 If your agents also track work in another tafereel workspace, `asks add --task WS:ID` (or
@@ -155,6 +168,18 @@ An `https` URL takes a GitHub token from `gh auth token` at the moment of postin
 
 A line past its `expires:` date is reported as stale and kept. `asksweep -hook` prints only when
 something changed, errored or went stale, for use as a SessionStart hook.
+
+| flag          | default                              | what it does                                                     |
+| ------------- | ------------------------------------ | ---------------------------------------------------------------- |
+| `-file`       | `$ASKSWEEP_FILE`, else `~/open-asks.md` | the markdown file to sweep                                    |
+| `-dry-run`    | off                                  | run the checks and report; change nothing (file, log, cache)     |
+| `-hook`       | off                                  | SessionStart mode: print only when something changed, is stale or errored |
+| `-timeout`    | `3s`                                 | per-check timeout                                                |
+| `-budget`     | `4s`                                 | total time budget for all checks                                 |
+| `-net-ttl`    | `30m`                                | skip a network check that ran within this window                 |
+| `-cache`      | `<user cache dir>/asksweep/state.json` | where the network-check times are kept                         |
+| `-linear-mcp` | unset                                | a `.mcp.json` to read a Linear token from when `LINEAR_API_TOKEN` and `LINEAR_API_KEY` are unset |
+| `-version`    | off                                  | print the version                                                |
 
 ## Security
 

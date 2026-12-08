@@ -479,6 +479,15 @@ func TestSweepAppliesTheDefaultOnlyToAnAskPastDueWithOne(t *testing.T) {
 	}
 }
 
+func TestListMineDefaultedShowsDefaultedAsksFromEveryProject(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Which port?", "--why", "the deploy waits", "--due", "2026-11-20", "--default", "use 8080"))
+	f.must("proj1", "sweep", "--local")
+	if got := f.must("proj2", "list", "--mine", "--defaulted"); !strings.Contains(got, id) {
+		t.Fatalf("list --mine --defaulted from another project does not show %s: %s", id, got)
+	}
+}
+
 func TestAHeldAskPastDueShowsAsOverdueAtTheTopAndStaysOpen(t *testing.T) {
 	f := newFixture(t)
 	other := idOf(t, f.must("proj1", "add", "Older plain ask?", "--why", "x", "--default", "y", "--due", "2026-11-01"))

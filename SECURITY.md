@@ -34,4 +34,10 @@ signed, and a lost key can only be retired and re-granted.
 
 **What they emit.** The hook prints item text into the agent's context at session start. That
 text is whatever was filed, so the workspace is prompt input, owed the trust you give a
-`CLAUDE.md` file. Share one only with people whose items you would let steer your agent. A workspace remote holds every item ever filed; keep it private.
+`CLAUDE.md` file. Share one only with people whose items you would let steer your agent. A
+workspace remote holds every item ever filed; keep it private.
+
+**What the workspace records about you.** Every close (`asks done`, `asks drop`, `asks answer`)
+writes the absolute path of the checkout or directory it was run in into the workspace history,
+alongside the project name. Anyone who shares the workspace through `ASKS_REMOTE` can read those
+paths, which can include your login name and directory layout.

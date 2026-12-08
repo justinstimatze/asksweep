@@ -43,7 +43,7 @@ func config() cfg {
 		}
 	}
 	if d, err := time.ParseInLocation(time.DateOnly, os.Getenv("ASKS_TODAY"), time.Local); err == nil {
-		c.today = d // tests fix the date
+		c.today = d // test-only: the tests fix the date; not a user setting
 	}
 	c.today = time.Date(c.today.Year(), c.today.Month(), c.today.Day(), 0, 0, 0, 0, time.Local)
 	return c
