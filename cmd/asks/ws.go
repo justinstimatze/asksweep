@@ -50,12 +50,14 @@ type task struct {
 	ID        string              `json:"id"`
 	Status    string              `json:"status"`
 	Objective string              `json:"objective"`
+	FiledBy   string              `json:"filed_by"`
 	LastAt    int64               `json:"last_at"`
 	Title     string              `json:"title"`
 	Questions []question          `json:"questions"`
 	Sections  []section           `json:"sections"`
 	Fields    map[string]string   `json:"fields"`
 	Lists     map[string][]string `json:"lists"`
+	Comments  []comment           `json:"comments"`
 }
 
 // due is tafereel's due field.
@@ -454,7 +456,7 @@ func (w *ws) applyDefault(t task) error {
 	return w.write("close", "sweep", "-task", t.ID, "-outcome", "done-elsewhere", "-text", reason)
 }
 
-func (w *ws) list(proj, worktree string, mine, all, defaulted bool) (string, error) {
+func (w *ws) list(proj, worktree string, mine, all, defaulted, full, asJSON bool) (string, error) {
 	tasks, _, err := w.export()
 	if err != nil {
 		return "", err
@@ -479,8 +481,22 @@ func (w *ws) list(proj, worktree string, mine, all, defaulted bool) (string, err
 		da, db := cmp.Or(a.due(), "9999"), cmp.Or(b.due(), "9999")
 		return cmp.Or(heldFirst(w.overdueHeld(a), w.overdueHeld(b)), cmp.Compare(da, db), cmp.Compare(a.filedAt(), b.filedAt()), cmp.Compare(a.ID, b.ID))
 	})
+	if asJSON {
+		items := make([]item, 0, len(keep))
+		for _, t := range keep {
+			items = append(items, w.item(t))
+		}
+		return encode(items)
+	}
 	var b strings.Builder
-	for _, t := range keep {
+	for i, t := range keep {
+		if full {
+			if i > 0 {
+				b.WriteString("\n---\n\n")
+			}
+			b.WriteString(w.text(t))
+			continue
+		}
 		where := projectOf(t)
 		if p := t.worktree(); p != "" {
 			where += "/" + p

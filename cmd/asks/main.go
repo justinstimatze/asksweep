@@ -37,7 +37,11 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
   asks drop <id> "<reason>"
   asks link <id> WS:ID                 name the task an open ask blocks, as --task does at add
   asks answer <id> "<answer>"          from any project; records %[1]s's answer and closes the ask
-  asks list [--mine | --all] [--worktree NAME]  default: this project's open items; --defaulted: asks closed by their default
+  asks show <id> [--json]              one item whole, open or closed, from any project: the full question, --why,
+                                       default, due date, hold, check, linked task, who raised it and when, comments
+  asks list [--mine | --all] [--worktree NAME] [--full | --json]
+                                       default: this project's open items; --defaulted: asks closed by their default;
+                                       --full: each item whole, as show prints it; --json: the same fields as an array
   asks sweep [--local]                 as sweep@%[1]s: close items whose check passed or that expired,
                                        and answer asks past their due date with their default
   asks doctor                          sync the clone with the remote (tafereel sync) and replay the write spool
@@ -89,6 +93,8 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	defaulted := fs.Bool("defaulted", false, "list: asks closed by their default")
 	blocks := fs.String("task", "", "add: the task in another tafereel workspace this ask blocks, as WORKSPACE:ID from the links file; the answer is posted on it")
 	hold := fs.Bool("hold", false, "add: keep the ask the person's (irreversible, spends money, touches security): the sweep never applies its default")
+	full := fs.Bool("full", false, "list: print each item whole, as show does")
+	asJSON := fs.Bool("json", false, "show, list: print every field as JSON")
 	local := fs.Bool("local", false, "sweep: skip checks that need the network")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -104,11 +110,11 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	if _, err := os.Stat(c.clone); os.IsNotExist(err) {
 		return "", fmt.Errorf("no asks workspace at %s: run setup/setup-workspace.sh from a clone of github.com/justinstimatze/asksweep, then retry", c.clone)
 	}
-	if cmd != "list" && cmd != "sweep" && spool {
+	if cmd != "list" && cmd != "show" && cmd != "sweep" && spool {
 		w.replay()
 	}
 	proj := *project
-	if proj == "" && cmd != "sweep" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" {
+	if proj == "" && cmd != "sweep" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "show" {
 		if proj, err = c.projectHere(); err != nil {
 			return "", err
 		}
@@ -204,8 +210,16 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 			return "", errors.New(`answer takes an id and the answer: asks answer A-17 "yes"`)
 		}
 		return saveSpool(w.answer(pos[0], pos[1]))
+	case "show":
+		if len(pos) != 1 {
+			return "", errors.New("show takes one id: asks show A-17")
+		}
+		return w.show(pos[0], *asJSON)
 	case "list":
-		return w.list(proj, *worktree, *mine, *all, *defaulted)
+		if *full && *asJSON {
+			return "", errors.New("list takes --full or --json, not both")
+		}
+		return w.list(proj, *worktree, *mine, *all, *defaulted, *full, *asJSON)
 	case "sweep":
 		w.replay()
 		return w.sweep(*local)
