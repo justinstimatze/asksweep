@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -602,5 +603,74 @@ func TestTheConfigFileSetsWhatTheEnvironmentLeavesUnset(t *testing.T) {
 	}
 	if out := asks(); !strings.Contains(out, "line 4: not a setting") {
 		t.Fatalf("the unknown key is not named:\n%s", out)
+	}
+}
+
+// A session that did not raise an ask can read all of it back, from another
+// project and from outside any.
+func TestShowAndFullListPrintAnAskWhole(t *testing.T) {
+	f := newFixture(t)
+	q := "Which database? " + strings.Repeat("a long reason ", 20) + "Options: Postgres <or> SQLite."
+	why := strings.Repeat("the schema waits ", 20) + "END-WHY"
+	id := idOf(t, f.must("proj1", "add", q, "--why", why, "--default", "SQLite", "--due", "2026-11-25", "--hold",
+		"--worktree", "moon", "--check", "file:/nonexistent/x"))
+	other := idOf(t, f.must("proj2", "add", "Second?", "--why", "y"))
+	loose := idOf(t, f.must("proj1", "defer", "rerun bench", "--when", "after PR 3 merges", "--days", "14"))
+	whole := []string{id + " · proj1/moon · open · OVERDUE (held for pat) 2026-11-25", q, "why: " + why,
+		"default: SQLite", "due: 2026-11-25", "hold: yes", "check: file:/nonexistent/x", "by asks@pat"}
+
+	c := exec.Command(asksBin, "show", strings.ToLower(id))
+	c.Dir, c.Env = f.dir, append(os.Environ(), f.env...)
+	shown, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("show outside a project: %v %s", err, shown)
+	}
+	full := f.must("proj2", "list", "--mine", "--full")
+	for _, want := range whole {
+		if !strings.Contains(string(shown), want) {
+			t.Errorf("show lacks %q: %s", want, shown)
+		}
+		if !strings.Contains(full, want) {
+			t.Errorf("list --mine --full lacks %q: %s", want, full)
+		}
+	}
+	if !strings.Contains(full, other) || strings.Contains(full, loose) {
+		t.Errorf("list --mine --full should hold both asks and no loose end: %s", full)
+	}
+
+	var items []item
+	out := f.must("proj2", "list", "--mine", "--json")
+	if err := json.Unmarshal([]byte(out), &items); err != nil || len(items) != 2 {
+		t.Fatalf("list --mine --json: %v, %d items: %s", err, len(items), out)
+	}
+	if it := items[0]; it.ID != id || it.Text != q || it.Why != why || !it.Hold || !it.PastDue || it.Worktree != "moon" {
+		t.Errorf("list --mine --json first item: %+v", it)
+	}
+	if out := f.must("proj1", "show", loose); !strings.Contains(out, "when: after PR 3 merges") || !strings.Contains(out, "expires: ") {
+		t.Errorf("show of a loose end: %s", out)
+	}
+
+	f.must("proj1", "drop", loose, "the bench is gone")
+	if out := f.must("proj1", "show", loose); !strings.Contains(out, "dropped: the bench is gone") || strings.Contains(out, "expires: ") {
+		t.Errorf("show of a dropped loose end: %s", out)
+	}
+	f.must("proj1", "answer", id, "Postgres")
+	if out := f.must("proj1", "show", id); !strings.Contains(out, " · closed\n") || !strings.Contains(out, "answer: Postgres") {
+		t.Errorf("show of an answered ask: %s", out)
+	}
+	f.refused("proj1", "no item A-999", "show", "A-999")
+	f.refused("proj1", "not both", "list", "--full", "--json")
+	if out := f.must("proj2", "list", "--mine", "--json", "--worktree", "nowhere"); out != "[]\n" {
+		t.Errorf("an empty --json list is not an empty array: %q", out)
+	}
+}
+
+func TestShowPrintsTheLinkedTaskAndComments(t *testing.T) {
+	w := &ws{c: cfg{person: "pat", today: time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)}}
+	out := w.text(task{ID: "a-1", Status: "open", Lists: map[string][]string{"labels": {"blocks:acme:ENG-12"}},
+		FiledBy: "asks@pat", LastAt: 1796511807, Sections: []section{{Name: "since", Text: "2026-10-02", At: 1796511807}},
+		Comments: []comment{{By: "bo@pat", At: 1796511807, Text: "see the PR"}}})
+	if !strings.Contains(out, "task: acme:ENG-12\n") || !strings.Contains(out, "bo@pat: see the PR\n") || !strings.Contains(out, "raised: 2026-10-02 by asks@pat\n") {
+		t.Fatal(out)
 	}
 }

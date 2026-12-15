@@ -66,6 +66,11 @@ three commands from the top of this page, then:
     A-1 · myapp · 0d · due 2026-12-15 · Postgres or SQLite?
     L-2 · myapp · 0d · check file:~/src/myapp/docs/index.md · Publish the docs (when: once docs/index.md exists)
 
+Long questions are cut there. `asks show A-1` prints one item whole, from any project: the full
+question, its `--why`, default, due date, hold, check and linked task, who raised it and when, and
+any comments. `asks list --mine --full` prints every open ask that way, and `--json` gives the same
+fields as an array.
+
 ## Hooking it into Claude Code
 
 Register `asks hook` at SessionStart in `~/.claude/settings.json`, alongside any hooks already
