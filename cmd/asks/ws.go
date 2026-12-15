@@ -112,11 +112,15 @@ func (t task) sec(name string) string {
 	return ""
 }
 
-// filedAt is when the item was first raised: its oldest section.
+// filedAt is when the item was first raised: its oldest section, or the
+// earlier date an item imported from an older list keeps in since.
 func (t task) filedAt() int64 {
 	at := t.LastAt
 	for _, s := range t.Sections {
 		at = min(at, s.At)
+	}
+	if d, err := time.ParseInLocation(time.DateOnly, t.sec("since"), time.Local); err == nil {
+		at = min(at, d.Unix())
 	}
 	return at
 }
