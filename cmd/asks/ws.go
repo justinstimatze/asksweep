@@ -58,6 +58,7 @@ type task struct {
 	Fields    map[string]string   `json:"fields"`
 	Lists     map[string][]string `json:"lists"`
 	Comments  []comment           `json:"comments"`
+	Closed    *comment            `json:"closed"`
 }
 
 // due is tafereel's due field.

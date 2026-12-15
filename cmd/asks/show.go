@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -34,16 +35,18 @@ type item struct {
 	Check    string    `json:"check,omitempty"`
 	Task     string    `json:"task,omitempty"`
 	Answer   string    `json:"answer,omitempty"`
+	Closed   *comment  `json:"closed,omitempty"`
 	Comments []comment `json:"comments,omitempty"`
 }
 
 func (w *ws) item(t task) item {
 	it := item{ID: shortID(t.ID), Status: t.Status, Project: projectOf(t), Worktree: t.worktree(),
-		RaisedBy: t.FiledBy, RaisedAt: time.Unix(t.filedAt(), 0).Format(time.RFC3339),
-		Text: t.sec("spec"), Why: t.sec("why"), Default: t.sec("default"), Due: t.due(),
+		RaisedBy: t.FiledBy, // An item imported from an older list keeps its first date in since.
+		RaisedAt: cmp.Or(t.sec("since"), time.Unix(t.filedAt(), 0).Format(time.RFC3339)),
+		Text:     t.sec("spec"), Why: t.sec("why"), Default: t.sec("default"), Due: t.due(),
 		PastDue: t.open() && t.due() != "" && t.due() < w.c.today.Format(time.DateOnly),
-		Hold:    t.held(), When: t.sec("when"), Check: t.sec("check"), Task: t.blocks(), Comments: t.Comments}
-	if d, _ := strconv.Atoi(t.sec("days")); d > 0 {
+		Hold:    t.held(), When: t.sec("when"), Check: t.sec("check"), Task: t.blocks(), Closed: t.Closed, Comments: t.Comments}
+	if d, _ := strconv.Atoi(t.sec("days")); d > 0 && t.open() {
 		it.Expires = time.Unix(t.LastAt, 0).AddDate(0, 0, d).Format(time.DateOnly)
 	}
 	for _, q := range t.Questions {
@@ -83,8 +86,11 @@ func (w *ws) text(t task) string {
 	field("expires", it.Expires)
 	field("check", it.Check)
 	field("task", it.Task)
-	field("raised", fmt.Sprintf("%s by %s", time.Unix(t.filedAt(), 0).Format("2006-01-02 15:04"), it.RaisedBy))
+	field("raised", it.RaisedAt+" by "+it.RaisedBy)
 	field("answer", it.Answer)
+	if c := it.Closed; c != nil {
+		field("closed "+time.Unix(c.At, 0).Format("2006-01-02 15:04")+" "+c.By, c.Text)
+	}
 	for _, c := range it.Comments {
 		field("comment "+time.Unix(c.At, 0).Format("2006-01-02 15:04")+" "+c.By, c.Text)
 	}

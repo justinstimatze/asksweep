@@ -650,6 +650,10 @@ func TestShowAndFullListPrintAnAskWhole(t *testing.T) {
 		t.Errorf("show of a loose end: %s", out)
 	}
 
+	f.must("proj1", "drop", loose, "the bench is gone")
+	if out := f.must("proj1", "show", loose); !strings.Contains(out, "dropped: the bench is gone") || strings.Contains(out, "expires: ") {
+		t.Errorf("show of a dropped loose end: %s", out)
+	}
 	f.must("proj1", "answer", id, "Postgres")
 	if out := f.must("proj1", "show", id); !strings.Contains(out, " · closed\n") || !strings.Contains(out, "answer: Postgres") {
 		t.Errorf("show of an answered ask: %s", out)
@@ -664,8 +668,9 @@ func TestShowAndFullListPrintAnAskWhole(t *testing.T) {
 func TestShowPrintsTheLinkedTaskAndComments(t *testing.T) {
 	w := &ws{c: cfg{person: "pat", today: time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)}}
 	out := w.text(task{ID: "a-1", Status: "open", Lists: map[string][]string{"labels": {"blocks:acme:ENG-12"}},
+		FiledBy: "asks@pat", LastAt: 1796511807, Sections: []section{{Name: "since", Text: "2026-10-02", At: 1796511807}},
 		Comments: []comment{{By: "bo@pat", At: 1796511807, Text: "see the PR"}}})
-	if !strings.Contains(out, "task: acme:ENG-12\n") || !strings.Contains(out, "bo@pat: see the PR\n") {
+	if !strings.Contains(out, "task: acme:ENG-12\n") || !strings.Contains(out, "bo@pat: see the PR\n") || !strings.Contains(out, "raised: 2026-10-02 by asks@pat\n") {
 		t.Fatal(out)
 	}
 }
