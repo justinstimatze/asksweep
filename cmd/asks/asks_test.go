@@ -674,3 +674,17 @@ func TestShowPrintsTheLinkedTaskAndComments(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// An imported item's age counts from the date it was first raised, not from
+// its import; a since that is no date is ignored.
+func TestAnImportedItemsAgeCountsFromItsFirstDate(t *testing.T) {
+	today := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)
+	imported := today.AddDate(0, 0, -2).Unix()
+	w := &ws{c: cfg{person: "pat", today: today}}
+	for since, want := range map[string]int{"2026-11-21": 10, "": 2, "last month": 2} {
+		it := task{LastAt: imported, Sections: []section{{Name: "since", Text: since, At: imported}}}
+		if got := w.ageDays(it); got != want {
+			t.Errorf("since %q: %d days old, want %d", since, got, want)
+		}
+	}
+}
