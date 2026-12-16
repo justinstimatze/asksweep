@@ -28,7 +28,7 @@ func (w *ws) hook(stdin io.Reader) string {
 	if in.Cwd != "" {
 		_ = os.Chdir(in.Cwd)
 	}
-	tasks, err := w.exportLocal()
+	tasks, err := w.exportLocalCached()
 	if err != nil {
 		return ""
 	}

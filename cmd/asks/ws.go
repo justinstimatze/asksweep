@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,11 +186,73 @@ func (w *ws) exportLocal() ([]task, error) {
 	return t, err
 }
 
+// exportLocalCached is exportLocal for the session-start hook, which runs on
+// every session in every project. A local export makes tafereel start about
+// two git processes per stream (some 200 on a year-old store), which costs
+// seconds when the machine is short of memory. The export only changes when
+// a ref of the clone does, so it is kept on disk keyed by the clone's refs
+// and the roots it is verified against, and reused until either moves.
+func (w *ws) exportLocalCached() ([]task, error) {
+	key, ok := w.exportKey()
+	if !ok {
+		return w.exportLocal()
+	}
+	path := filepath.Join(w.c.state, "export-local.jsonl")
+	if b, err := os.ReadFile(path); err == nil {
+		if head, body, found := bytes.Cut(b, []byte("\n")); found && string(head) == key {
+			return parseExport(body), nil
+		}
+	}
+	out, err := w.tf("export", "asks", "-local")
+	if err != nil {
+		return nil, err
+	}
+	if os.MkdirAll(w.c.state, 0o700) == nil {
+		tmp := path + ".tmp"
+		if os.WriteFile(tmp, append([]byte(key+"\n"), out...), 0o600) == nil {
+			_ = os.Rename(tmp, path)
+		}
+	}
+	return parseExport(out), nil
+}
+
+// exportKey names the state a local export reflects: every ref of the clone
+// and the modification time of each root key. ok is false when git cannot
+// list the refs, and the caller then exports without the cache.
+func (w *ws) exportKey() (string, bool) {
+	out, err := exec.Command("git", "-C", w.c.clone, "for-each-ref", "--format=%(objectname) %(refname)").Output()
+	if err != nil {
+		return "", false
+	}
+	h := sha256.New()
+	h.Write(out)
+	roots := filepath.Join(w.c.keys, "roots")
+	if ents, err := os.ReadDir(roots); err == nil {
+		for _, e := range ents {
+			if fi, err := e.Info(); err == nil {
+				fmt.Fprintf(h, "%s %d\n", e.Name(), fi.ModTime().UnixNano())
+			}
+		}
+	} else if fi, err := os.Stat(roots); err == nil {
+		fmt.Fprintf(h, "%d\n", fi.ModTime().UnixNano())
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
 func (w *ws) readExport(flags ...string) ([]task, map[string]bool, error) {
 	out, err := w.tf("export", "asks", flags...)
 	if err != nil {
 		return nil, nil, err
 	}
+	return parseExportAll(out)
+}
+
+func parseExport(out []byte) []task {
+	t, _, _ := parseExportAll(out)
+	return t
+}
+
+func parseExportAll(out []byte) ([]task, map[string]bool, error) {
 	var tasks []task
 	objs := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(out))
@@ -594,6 +658,13 @@ func (w *ws) sweep(local bool) (string, error) {
 	if err != nil {
 		return b.String(), err
 	}
+	// tafereel writes through git plumbing, which never triggers git's
+	// automatic gc, so the clone collects loose objects and refs without
+	// bound: 38,882 loose objects and 2,304 loose refs on a year-old store,
+	// each read opening thousands of files. The sweep is the routine job, so
+	// it keeps the clone packed. Best-effort: a failure here is not a sweep
+	// failure.
+	_ = exec.Command("git", "-C", w.c.clone, "gc", "--auto", "--quiet").Run()
 	expired := strings.Fields(string(out))
 	for _, id := range expired {
 		fmt.Fprintf(&b, "expired %s\n", shortID(id))

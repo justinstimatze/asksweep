@@ -65,7 +65,6 @@ var (
 	gitRe       = regexp.MustCompile(`^(~?/[^:]+):([A-Za-z0-9][A-Za-z0-9._/-]*):([A-Za-z0-9][A-Za-z0-9._/-]*)$`)
 	shellMeta   = regexp.MustCompile("[|;&$`<>(){}\\\\\"'*?\\[\\]!]")
 	shaRe       = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
-	errBadArg   = errors.New("bad argument")
 	LinearMCP   string // .mcp.json to read a Linear token from when the env has none
 	linearToken string
 )
