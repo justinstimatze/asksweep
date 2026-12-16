@@ -220,7 +220,7 @@ func TestAWorktreeSharesItsRepositorysProject(t *testing.T) {
 	if out := f.hook("group/moon"); !strings.Contains(out, id+" [moon]") || strings.Contains(out, main) || !strings.Contains(out, "omitted: 1 more asks") {
 		t.Fatalf("moon's hook does not lead with moon's ask: %s", out)
 	}
-	if out := f.hook("group/app"); strings.Index(out, main) > strings.Index(out, id) || strings.Index(out, main) < 0 { // moon's is past due, so it shows second
+	if out := f.hook("group/app"); strings.Index(out, main) > strings.Index(out, id) || !strings.Contains(out, main) { // moon's is past due, so it shows second
 		t.Fatalf("the main checkout's hook does not lead with its own ask: %s", out)
 	}
 	f.must("group/app", "done", id)
