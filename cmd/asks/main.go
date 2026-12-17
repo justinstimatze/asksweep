@@ -44,6 +44,11 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
                                        --full: each item whole, as show prints it; --json: the same fields as an array
   asks sweep [--local]                 as sweep@%[1]s: close items whose check passed or that expired,
                                        and answer asks past their due date with their default
+  asks inbox --owner LOGIN [--project NAME]
+                                       file a held ask for each open issue or pull request on LOGIN's
+                                       repositories opened by someone else (not a bot) and not yet answered,
+                                       under the project named like the repository, else NAME; each closes
+                                       once LOGIN comments there or it closes (check gh-replied)
   asks doctor                          sync the clone with the remote (tafereel sync) and replay the write spool
   asks hook                            SessionStart: this project's open items, read locally; silent on any error
 
@@ -96,6 +101,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	full := fs.Bool("full", false, "list: print each item whole, as show does")
 	asJSON := fs.Bool("json", false, "show, list: print every field as JSON")
 	local := fs.Bool("local", false, "sweep: skip checks that need the network")
+	owner := fs.String("owner", "", "inbox: the GitHub login whose repositories it reads")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return "", err
@@ -114,7 +120,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 		w.replay()
 	}
 	proj := *project
-	if proj == "" && cmd != "sweep" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "show" {
+	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "show" {
 		if proj, err = c.projectHere(); err != nil {
 			return "", err
 		}
@@ -223,6 +229,8 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	case "sweep":
 		w.replay()
 		return w.sweep(*local)
+	case "inbox":
+		return w.inbox(*owner, proj)
 	}
 	return "", fmt.Errorf("unknown command %q; asks -h lists them", cmd)
 }
