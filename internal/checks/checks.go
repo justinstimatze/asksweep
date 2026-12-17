@@ -42,11 +42,12 @@ var kinds = map[string]Kind{
 	"git-contains": {false, checkGitContains},
 	"doppler":      {true, checkDoppler},
 	"pr-merged":    {true, checkPRMerged},
+	"gh-replied":   {true, checkGHReplied},
 	"linear-state": {true, checkLinearState},
 }
 
 // order is the one order every listing of the kinds uses.
-var order = []string{"file", "git-contains", "pr-merged", "doppler", "linear-state"}
+var order = []string{"file", "git-contains", "pr-merged", "gh-replied", "doppler", "linear-state"}
 
 // usages are kept apart from kinds so the check funcs can quote them.
 var usages = map[string]string{
@@ -54,6 +55,7 @@ var usages = map[string]string{
 	"git-contains": "git-contains:<repo dir>:<ref>:<sha or path>",
 	"doppler":      "doppler:<project>/<config>/<KEY>",
 	"pr-merged":    "pr-merged:<owner/repo>#<n>",
+	"gh-replied":   "gh-replied:<owner/repo>#<n>",
 	"linear-state": "linear-state:<ID>=<State>[,<State>...]",
 }
 
@@ -103,7 +105,7 @@ func Validate(spec string) error {
 		ok = gitRe.MatchString(arg)
 	case "doppler":
 		ok = dopplerRe.MatchString(arg)
-	case "pr-merged":
+	case "pr-merged", "gh-replied":
 		ok = prRe.MatchString(arg)
 	case "linear-state":
 		ok = linearRe.MatchString(arg)
@@ -214,6 +216,47 @@ func checkPRMerged(ctx context.Context, arg string) (Outcome, string) {
 		return Errored, fmt.Sprintf("gh exit %d", code)
 	}
 	if strings.TrimSpace(out.String()) == "MERGED" {
+		return Settled, ""
+	}
+	return Open, ""
+}
+
+// checkGHReplied settles once the issue or pull request is no longer open, or
+// its last comment is by the repository's owner: the reply it was waiting for.
+// A pull request review is not a comment and does not count.
+func checkGHReplied(ctx context.Context, arg string) (Outcome, string) {
+	m := prRe.FindStringSubmatch(arg)
+	if m == nil {
+		return Errored, "refused: " + usages["gh-replied"]
+	}
+	var out bytes.Buffer
+	code, err := run(ctx, &out, "gh", "api", "repos/"+m[1]+"/issues/"+m[2], "--jq", `"\(.state) \(.comments)"`)
+	if err != nil {
+		return Errored, err.Error()
+	}
+	if code != 0 {
+		return Errored, fmt.Sprintf("gh exit %d", code)
+	}
+	f := strings.Fields(out.String())
+	if len(f) != 2 {
+		return Errored, "gh api output not \"state comments\""
+	}
+	if f[0] != "open" {
+		return Settled, ""
+	}
+	if f[1] == "0" {
+		return Open, ""
+	}
+	out.Reset()
+	code, err = run(ctx, &out, "gh", "api", "repos/"+m[1]+"/issues/"+m[2]+"/comments?per_page=1&page="+f[1], "--jq", ".[0].user.login")
+	if err != nil {
+		return Errored, err.Error()
+	}
+	if code != 0 {
+		return Errored, fmt.Sprintf("gh exit %d", code)
+	}
+	owner := m[1][:strings.Index(m[1], "/")]
+	if strings.EqualFold(strings.TrimSpace(out.String()), owner) {
 		return Settled, ""
 	}
 	return Open, ""
