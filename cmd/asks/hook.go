@@ -119,7 +119,7 @@ func (w *ws) projectBlock(proj, worktree string, tasks []task) string {
 		}
 		fmt.Fprintf(&b, "%s · %s (when: %s)\n", line, oneLine(t.sec("spec")), oneLine(t.sec("when")))
 	}
-	b.WriteString("close: asks done <id> · drop: asks drop <id> \"<why>\" · new: asks add / asks defer (asks -h)\n")
+	b.WriteString("answered: asks answer <id> \"<words>\" · close: asks done <L-id> · drop: asks drop <id> \"<why>\" · new: asks add / asks defer (asks -h)\n")
 	return b.String()
 }
 

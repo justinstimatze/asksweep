@@ -223,7 +223,7 @@ func TestAWorktreeSharesItsRepositorysProject(t *testing.T) {
 	if out := f.hook("group/app"); strings.Index(out, main) > strings.Index(out, id) || !strings.Contains(out, main) { // moon's is past due, so it shows second
 		t.Fatalf("the main checkout's hook does not lead with its own ask: %s", out)
 	}
-	f.must("group/app", "done", id)
+	f.must("group/app", "drop", id, "the router shipped without it")
 	f.refused("group", "holds projects but is not one", "list")
 }
 
@@ -686,5 +686,79 @@ func TestAnImportedItemsAgeCountsFromItsFirstDate(t *testing.T) {
 		if got := w.ageDays(it); got != want {
 			t.Errorf("since %q: %d days old, want %d", since, got, want)
 		}
+	}
+}
+
+func TestDoneIsRefusedOnAnAskAndKeptForALooseEnd(t *testing.T) {
+	f := newFixture(t)
+	ask := idOf(t, f.must("proj1", "add", "Rotate the staging key?", "--why", "the deploy waits"))
+	f.refused("proj1", "asks answer "+ask, "done", ask)
+	f.refused("proj1", "asks answer "+ask, "done", strings.ToLower(ask))
+	end := idOf(t, f.must("proj1", "defer", "tidy docs", "--when", "after the rename lands", "--days", "5"))
+	if out := f.must("proj1", "done", end); !strings.Contains(out, "ok "+end+" done") {
+		t.Fatalf("done on a loose end: %s", out)
+	}
+	if out := f.must("proj1", "list"); !strings.Contains(out, ask) || strings.Contains(out, end) {
+		t.Fatalf("the refused ask closed or the loose end stayed open: %s", out)
+	}
+}
+
+func TestSearchFindsAClosedAskByItsWordsAndPrintsItsAnswer(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Give Currentbot its Code review key?", "--why", "the review check waits on DOPPLER_TOKEN_REVIEW"))
+	other := idOf(t, f.must("proj2", "add", "Which region for the bucket?", "--why", "the move waits"))
+	f.must("proj2", "answer", id, "yes, from the shared secrets project")
+	out := f.must("proj2", "search", "review secret currentbot")
+	if !strings.Contains(out, id+" · proj1 · closed") || !strings.Contains(out, "answer: yes, from the shared secrets project") || strings.Contains(out, other) {
+		t.Fatalf("search did not print the closed ask with its answer, or printed an unrelated one: %s", out)
+	}
+	if out := f.must("proj1", "search", "bucket region"); !strings.Contains(out, other+" · proj2 · open") {
+		t.Fatalf("search did not find an open ask in another project: %s", out)
+	}
+	if out := f.must("proj1", "search", "lighthouse zebra"); out != "no match\n" {
+		t.Fatalf("search matched words no item holds: %s", out)
+	}
+	// Filing the same question again prints the closed one and its answer first, then files.
+	again := f.must("proj1", "add", "Should Currentbot get the Code review key?", "--why", "the review check waits")
+	if !strings.Contains(again, "asked before?") || !strings.Contains(again, id) || !strings.Contains(again, "answer: yes, from the shared secrets project") || idOf(t, again) == id {
+		t.Fatalf("add did not show the earlier answer before filing: %s", again)
+	}
+	if fresh := f.must("proj1", "add", "Paint the lighthouse banner blue?", "--why", "the page waits"); strings.Contains(fresh, "asked before?") {
+		t.Fatalf("add showed a prior match for a new question: %s", fresh)
+	}
+}
+
+func (f *fixture) hookAsk(question string) string {
+	c := exec.Command(asksBin, "hook-ask")
+	c.Env = append(os.Environ(), f.env...)
+	in, _ := json.Marshal(map[string]any{"tool_name": "AskUserQuestion", "cwd": filepath.Join(f.root, "proj1"),
+		"tool_input": map[string]any{"questions": []map[string]any{{"question": question, "header": "Q", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}}}})
+	c.Stdin = strings.NewReader(string(in))
+	out, err := c.CombinedOutput()
+	if err != nil {
+		f.t.Fatalf("hook-ask exited %v: %s", err, out)
+	}
+	return string(out)
+}
+
+func TestTheAskHookInjectsAClosedMatchAndStaysSilentOnANewQuestion(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Make Code review a required check on currentbot main?", "--why", "merges skip it today"))
+	f.must("proj1", "answer", id, "yes, require it")
+	f.must("proj1", "sweep", "--local") // the hook reads the local clone
+	var got struct {
+		H struct {
+			Event   string `json:"hookEventName"`
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	out := f.hookAsk("Should Code review be required on currentbot's main branch?")
+	if err := json.Unmarshal([]byte(out), &got); err != nil || got.H.Event != "PreToolUse" ||
+		!strings.Contains(got.H.Context, id) || !strings.Contains(got.H.Context, "answer: yes, require it") ||
+		!strings.HasSuffix(strings.TrimSpace(got.H.Context), "If this is a new question, continue.") {
+		t.Fatalf("hook-ask did not inject the closed match: %v %s", err, out)
+	}
+	if out := f.hookAsk("Which color should the lighthouse banner use?"); out != "" {
+		t.Fatalf("hook-ask spoke on a new question: %s", out)
 	}
 }

@@ -364,6 +364,15 @@ func (w *ws) add(proj, worktree, q, why, check, due, def, blocks string, hold bo
 	if hold {
 		held = "1"
 	}
+	// Show what was already answered before filing, so a question asked
+	// before is read, not asked again. A failed read never blocks the add.
+	prior := ""
+	if tasks, _, err := w.export(); err == nil {
+		if found := w.priorAnswers(tasks, q, 3); found != "" {
+			prior = "asked before? closed asks that match:\n" + found +
+				"if one answers this, drop the new ask with asks drop <id> \"answered in <A-n>\"\n"
+		}
+	}
 	id, err := w.file(proj, "a", map[string]string{"spec": q, "why": why, "check": check, "default": def, "project": proj},
 		map[string]string{"due": due, "worktree": worktree, "hold": held, "blocks": blocks})
 	if err != nil {
@@ -372,7 +381,7 @@ func (w *ws) add(proj, worktree, q, why, check, due, def, blocks string, hold bo
 	if err := w.write("ask", "asks", "-task", id, "-to", w.c.person, "-text", q); err != nil {
 		return "", fmt.Errorf("filed %s but the question was not asked: %w", shortID(id), err)
 	}
-	return fmt.Sprintf("ok %s (%s), asked %s\n", shortID(id), proj, w.c.person), nil
+	return prior + fmt.Sprintf("ok %s (%s), asked %s\n", shortID(id), proj, w.c.person), nil
 }
 
 func (w *ws) deferWork(proj, worktree, work, when, check string, days int) (string, error) {

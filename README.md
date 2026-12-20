@@ -79,10 +79,16 @@ there:
 ```json
 {
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "asks hook", "timeout": 5 }] }]
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "asks hook", "timeout": 5 }] }],
+    "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "asks hook-ask", "timeout": 5 }] }]
   }
 }
 ```
+
+`asks hook-ask` runs before each AskUserQuestion. It searches the closed asks in the local clone
+for each question and, when one matches, gives the agent the earlier question and its answer,
+ending "If this is a new question, continue." It never blocks the question, and it prints nothing
+when no closed ask matches or anything fails.
 
 The hook reads the local clone only, so it never waits on the network, and prints nothing when
 there is nothing to say. Otherwise it shows the project's open asks (at most eight of this
@@ -97,8 +103,8 @@ Then tell the agent when to use it, in `~/.claude/CLAUDE.md`:
   with `asks` before you raise it in chat. A decision: `asks add "<question>" --why "<what it
   unblocks>"`. Deferred work: `asks defer "<work>" --when "<the event that makes it doable>"`
   with `--check KIND:ARG` or `--days 3..30`. `asks -h` lists the check kinds. Close what you
-  settle with `asks done <id>` or `asks drop <id> "<why>"`. When I answer an ask in chat, run
-  `asks answer <id> "<my answer>"`.
+  settle with `asks done <id>` (loose ends) or `asks drop <id> "<why>"`. When I answer an ask in
+  chat, run `asks answer <id> "<my answer>"`. Before asking, run `asks search "<words>"`.
 ```
 
 Run the sweep on a schedule, for example hourly from cron. Cron's `PATH` is minimal and does not
@@ -120,6 +126,15 @@ tafereel binary):
 - A **loose end** (`L-17`) is deferred work. `--when` must name the event that makes it doable;
   "later" and "someday" are refused. It needs a `--check` that will close it, or `--days 3..30`
   after which it expires unless touched.
+
+`asks done` closes loose ends only. On an ask it is refused with a pointer to `asks answer <id>
+"<their words>"`, so an answer is never lost to a bare close; an ask nobody answered closes with
+`asks drop`.
+
+`asks search "<words>"` finds items, open or closed, in every project, whose question, why, answer,
+close note or comments hold most of the words (rare words count for more), and prints each with its
+answer. `asks add` runs the same search on the new question and prints any closed ask that matches,
+with its answer, before it files.
 
 `asks done` and `asks drop` refuse another project's items unless given `--project NAME`. Every
 close records the project it came from and the absolute path of the checkout (or directory) it was

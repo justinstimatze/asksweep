@@ -33,10 +33,12 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
                                        security); the default is only a recommendation, the sweep never applies it,
                                        and once past due it shows as OVERDUE at the top and stays open
   asks defer "<work>" --when "<event>" (--check KIND:ARG | --days 3..30)
-  asks done <id> [--note "<text>"]
+  asks done <id> [--note "<text>"]     loose ends only; an ask closes with asks answer (his words) or asks drop
   asks drop <id> "<reason>"
   asks link <id> WS:ID                 name the task an open ask blocks, as --task does at add
   asks answer <id> "<answer>"          from any project; records %[1]s's answer and closes the ask
+  asks search "<words>" [--limit N]    every item, open or closed, in every project, whose text, answer, close note
+                                       or comments hold most of the words; prints each with its answer (default 10)
   asks show <id> [--json]              one item whole, open or closed, from any project: the full question, --why,
                                        default, due date, hold, check, linked task, who raised it and when, comments
   asks list [--mine | --all] [--worktree NAME] [--full | --json]
@@ -51,6 +53,8 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
                                        once LOGIN comments there or it closes (check gh-replied)
   asks doctor                          sync the clone with the remote (tafereel sync) and replay the write spool
   asks hook                            SessionStart: this project's open items, read locally; silent on any error
+  asks hook-ask                        PreToolUse on AskUserQuestion: closed asks matching each question, with their
+                                       answers, as context; read locally; silent on no match or any error
 
 Every command takes --project NAME to act on another project than the git root's.
 Check kinds (copy one):
@@ -67,6 +71,10 @@ func main() {
 	}
 	if os.Args[1] == "hook" {
 		fmt.Print((&ws{c: config()}).hook(os.Stdin))
+		return
+	}
+	if os.Args[1] == "hook-ask" {
+		fmt.Print((&ws{c: config()}).hookAsk(os.Stdin))
 		return
 	}
 	out, err := dispatch(config(), os.Args[1], os.Args[2:], true)
@@ -102,6 +110,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	asJSON := fs.Bool("json", false, "show, list: print every field as JSON")
 	local := fs.Bool("local", false, "sweep: skip checks that need the network")
 	owner := fs.String("owner", "", "inbox: the GitHub login whose repositories it reads")
+	limit := fs.Int("limit", 10, "search: print at most this many matches")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return "", err
@@ -116,11 +125,11 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	if _, err := os.Stat(c.clone); os.IsNotExist(err) {
 		return "", fmt.Errorf("no asks workspace at %s: run setup/setup-workspace.sh from a clone of github.com/justinstimatze/asksweep, then retry", c.clone)
 	}
-	if cmd != "list" && cmd != "show" && cmd != "sweep" && spool {
+	if cmd != "list" && cmd != "show" && cmd != "search" && cmd != "sweep" && spool {
 		w.replay()
 	}
 	proj := *project
-	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "show" {
+	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "show" && cmd != "search" {
 		if proj, err = c.projectHere(); err != nil {
 			return "", err
 		}
@@ -195,6 +204,9 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 		if len(pos) < 1 {
 			return "", fmt.Errorf("%s takes an id, e.g. asks %s L-17", cmd, cmd)
 		}
+		if id, err := taskID(pos[0]); err == nil && cmd == "done" && strings.HasPrefix(id, "a-") {
+			return "", fmt.Errorf(`refused: %[1]s is an ask, and done would close it with no answer. Record the person's words with asks answer %[1]s "<their answer>", or close it unanswered with asks drop %[1]s "<why it no longer needs one>"`, shortID(id))
+		}
 		text := *note
 		if cmd == "drop" {
 			if len(pos) != 2 || strings.TrimSpace(pos[1]) == "" {
@@ -216,6 +228,11 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 			return "", errors.New(`answer takes an id and the answer: asks answer A-17 "yes"`)
 		}
 		return saveSpool(w.answer(pos[0], pos[1]))
+	case "search":
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			return "", errors.New(`search takes one quoted string of words: asks search "review secret currentbot"`)
+		}
+		return w.searchCmd(pos[0], *limit)
 	case "show":
 		if len(pos) != 1 {
 			return "", errors.New("show takes one id: asks show A-17")
