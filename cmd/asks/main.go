@@ -155,7 +155,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 			if serr := w.spool(cmd, sargs, proj); serr != nil {
 				return "", fmt.Errorf("%v; and the spool failed: %v", err, serr)
 			}
-			return "spooled: tafereel is unreachable (" + down.msg + "); the next asks command replays it\n", nil
+			return out + "spooled: tafereel is unreachable (" + down.msg + "); the next asks command replays it\n", nil
 		}
 		return out, err
 	}

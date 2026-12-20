@@ -723,6 +723,14 @@ func TestSearchFindsAClosedAskByItsWordsAndPrintsItsAnswer(t *testing.T) {
 	if !strings.Contains(again, "asked before?") || !strings.Contains(again, id) || !strings.Contains(again, "answer: yes, from the shared secrets project") || idOf(t, again) == id {
 		t.Fatalf("add did not show the earlier answer before filing: %s", again)
 	}
+	// An add spooled while the remote is down still prints the earlier answer.
+	remote := run(t, f.clone, nil, "git", "remote", "get-url", "origin")
+	run(t, f.clone, nil, "git", "remote", "set-url", "origin", filepath.Join(f.dir, "gone.git"))
+	spooled := f.must("proj1", "add", "Does Currentbot have its Code review key yet?", "--why", "the review check waits")
+	if !strings.Contains(spooled, "spooled") || !strings.Contains(spooled, "asked before?") || !strings.Contains(spooled, "answer: yes, from the shared secrets project") {
+		t.Fatalf("a spooled add did not show the earlier answer: %s", spooled)
+	}
+	run(t, f.clone, nil, "git", "remote", "set-url", "origin", remote)
 	if fresh := f.must("proj1", "add", "Paint the lighthouse banner blue?", "--why", "the page waits"); strings.Contains(fresh, "asked before?") {
 		t.Fatalf("add showed a prior match for a new question: %s", fresh)
 	}

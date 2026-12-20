@@ -376,10 +376,10 @@ func (w *ws) add(proj, worktree, q, why, check, due, def, blocks string, hold bo
 	id, err := w.file(proj, "a", map[string]string{"spec": q, "why": why, "check": check, "default": def, "project": proj},
 		map[string]string{"due": due, "worktree": worktree, "hold": held, "blocks": blocks})
 	if err != nil {
-		return "", err
+		return prior, err // printed even when the add is spooled
 	}
 	if err := w.write("ask", "asks", "-task", id, "-to", w.c.person, "-text", q); err != nil {
-		return "", fmt.Errorf("filed %s but the question was not asked: %w", shortID(id), err)
+		return prior, fmt.Errorf("filed %s but the question was not asked: %w", shortID(id), err)
 	}
 	return prior + fmt.Sprintf("ok %s (%s), asked %s\n", shortID(id), proj, w.c.person), nil
 }
