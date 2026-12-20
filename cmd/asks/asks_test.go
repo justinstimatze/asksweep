@@ -223,7 +223,7 @@ func TestAWorktreeSharesItsRepositorysProject(t *testing.T) {
 	if out := f.hook("group/app"); strings.Index(out, main) > strings.Index(out, id) || !strings.Contains(out, main) { // moon's is past due, so it shows second
 		t.Fatalf("the main checkout's hook does not lead with its own ask: %s", out)
 	}
-	f.must("group/app", "done", id)
+	f.must("group/app", "drop", id, "the router shipped without it")
 	f.refused("group", "holds projects but is not one", "list")
 }
 
@@ -686,5 +686,190 @@ func TestAnImportedItemsAgeCountsFromItsFirstDate(t *testing.T) {
 		if got := w.ageDays(it); got != want {
 			t.Errorf("since %q: %d days old, want %d", since, got, want)
 		}
+	}
+}
+
+func TestDoneIsRefusedOnAnAskAndKeptForALooseEnd(t *testing.T) {
+	f := newFixture(t)
+	ask := idOf(t, f.must("proj1", "add", "Rotate the staging key?", "--why", "the deploy waits"))
+	f.refused("proj1", "asks answer "+ask, "done", ask)
+	f.refused("proj1", "asks answer "+ask, "done", strings.ToLower(ask))
+	end := idOf(t, f.must("proj1", "defer", "tidy docs", "--when", "after the rename lands", "--days", "5"))
+	if out := f.must("proj1", "done", end); !strings.Contains(out, "ok "+end+" done") {
+		t.Fatalf("done on a loose end: %s", out)
+	}
+	if out := f.must("proj1", "list"); !strings.Contains(out, ask) || strings.Contains(out, end) {
+		t.Fatalf("the refused ask closed or the loose end stayed open: %s", out)
+	}
+}
+
+func TestSearchFindsAClosedAskByItsWordsAndPrintsItsAnswer(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Give the deploy bot its review key?", "--why", "the review check waits on REVIEW_KEY_TOKEN"))
+	other := idOf(t, f.must("proj2", "add", "Which region for the bucket?", "--why", "the move waits"))
+	f.must("proj2", "answer", id, "yes, from the shared secrets project")
+	out := f.must("proj2", "search", "review key deploy bot")
+	if !strings.Contains(out, id+" · proj1 · closed") || !strings.Contains(out, "answer: yes, from the shared secrets project") || strings.Contains(out, other) {
+		t.Fatalf("search did not print the closed ask with its answer, or printed an unrelated one: %s", out)
+	}
+	if out := f.must("proj1", "search", "bucket region"); !strings.Contains(out, other+" · proj2 · open") {
+		t.Fatalf("search did not find an open ask in another project: %s", out)
+	}
+	if out := f.must("proj1", "search", "lighthouse zebra"); out != "no match\n" {
+		t.Fatalf("search matched words no item holds: %s", out)
+	}
+	// Filing the same question again prints the closed one and its answer first, then files.
+	again := f.must("proj1", "add", "Should the deploy bot get the review key?", "--why", "the review check waits")
+	if !strings.Contains(again, "asked before?") || !strings.Contains(again, id) || !strings.Contains(again, "answer: yes, from the shared secrets project") || idOf(t, again) == id {
+		t.Fatalf("add did not show the earlier answer before filing: %s", again)
+	}
+	// An add spooled while the remote is down still prints the earlier answer.
+	remote := run(t, f.clone, nil, "git", "remote", "get-url", "origin")
+	run(t, f.clone, nil, "git", "remote", "set-url", "origin", filepath.Join(f.dir, "gone.git"))
+	spooled := f.must("proj1", "add", "Does the deploy bot have its review key yet?", "--why", "the review check waits")
+	if !strings.Contains(spooled, "spooled") || !strings.Contains(spooled, "asked before?") || !strings.Contains(spooled, "answer: yes, from the shared secrets project") {
+		t.Fatalf("a spooled add did not show the earlier answer: %s", spooled)
+	}
+	run(t, f.clone, nil, "git", "remote", "set-url", "origin", remote)
+	if fresh := f.must("proj1", "add", "Paint the lighthouse banner blue?", "--why", "the page waits"); strings.Contains(fresh, "asked before?") {
+		t.Fatalf("add showed a prior match for a new question: %s", fresh)
+	}
+}
+
+func TestSearchStopsAtItsLimitAndSaysHowManyItLeftOut(t *testing.T) {
+	f := newFixture(t)
+	for _, q := range []string{"Archive the harbor ledger before March?", "Who signs the harbor ledger for the audit?", "Scan the harbor ledger pages into the drive?"} {
+		f.must("proj1", "add", q, "--why", "the audit waits")
+	}
+	out := f.must("proj1", "search", "harbor ledger", "--limit", "1")
+	if strings.Count(out, " · proj1 · open") != 1 || !strings.HasSuffix(out, "omitted: 2 more\n") {
+		t.Fatalf("search --limit 1 did not print one match and an omitted line for the other two: %s", out)
+	}
+	if out := f.must("proj1", "search", "harbor ledger"); strings.Count(out, " · proj1 · open") != 3 || strings.Contains(out, "omitted") {
+		t.Fatalf("search under its limit left a match out: %s", out)
+	}
+}
+
+// An ask closed with no answer settles nothing: search shows it, with the
+// close note, but neither add nor the hook offers it as an answer.
+func TestADroppedAskShowsInSearchButNotAsAPriorAnswer(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Rotate the lighthouse keyring this week?", "--why", "the audit waits"))
+	f.must("proj1", "drop", id, "the audit moved to next year")
+	f.must("proj1", "sweep", "--local")
+	if out := f.must("proj1", "search", "rotate lighthouse keyring"); !strings.Contains(out, id) || !strings.Contains(out, "with no answer recorded") || !strings.Contains(out, "the audit moved to next year") {
+		t.Fatalf("search did not show the dropped ask with its close note: %s", out)
+	}
+	if out := f.hookAsk("proj1", "Should we rotate the lighthouse keyring?"); out != "" {
+		t.Fatalf("hook-ask offered a dropped ask as an answer: %s", out)
+	}
+	if out := f.must("proj1", "add", "Rotate the lighthouse keyring next week?", "--why", "the audit waits"); strings.Contains(out, "asked before?") {
+		t.Fatalf("add offered a dropped ask as an answer: %s", out)
+	}
+}
+
+// hookAsk runs hook-ask as a session in project p asking question.
+func (f *fixture) hookAsk(p, question string) string {
+	in, _ := json.Marshal(map[string]any{"tool_name": "AskUserQuestion", "cwd": filepath.Join(f.root, p),
+		"tool_input": map[string]any{"questions": []map[string]any{{"question": question, "header": "Q", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}}}})
+	return f.hookAskRaw(string(in))
+}
+
+func (f *fixture) hookAskRaw(stdin string) string {
+	c := exec.Command(asksBin, "hook-ask")
+	c.Env = append(os.Environ(), f.env...)
+	c.Stdin = strings.NewReader(stdin)
+	out, err := c.CombinedOutput()
+	if err != nil {
+		f.t.Fatalf("hook-ask exited %v: %s", err, out)
+	}
+	return string(out)
+}
+
+func TestTheAskHookInjectsAClosedMatchAndStaysSilentOnANewQuestion(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Make code review a required check on the deploy bot main branch?", "--why", "merges skip it today"))
+	f.must("proj1", "answer", id, "yes, require it")
+	f.must("proj1", "sweep", "--local") // the hook reads the local clone
+	var got struct {
+		H struct {
+			Event   string `json:"hookEventName"`
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	out := f.hookAsk("proj1", "Should code review be required on the deploy bot's main branch?")
+	if err := json.Unmarshal([]byte(out), &got); err != nil || got.H.Event != "PreToolUse" ||
+		!strings.Contains(got.H.Context, id) || !strings.Contains(got.H.Context, "answer: yes, require it") ||
+		!strings.HasSuffix(strings.TrimSpace(got.H.Context), "If this is a new question, continue.") {
+		t.Fatalf("hook-ask did not inject the closed match: %v %s", err, out)
+	}
+	if out := f.hookAsk("proj1", "Which color should the lighthouse banner use?"); out != "" {
+		t.Fatalf("hook-ask spoke on a new question: %s", out)
+	}
+	// Another project's answers are its own business.
+	if out := f.hookAsk("proj2", "Should code review be required on the deploy bot's main branch?"); out != "" {
+		t.Fatalf("hook-ask showed another project's answer: %s", out)
+	}
+}
+
+func TestTheAskHookIsSilentAndExitsZeroOnInputItCannotRead(t *testing.T) {
+	f := newFixture(t)
+	for _, in := range []string{"", "not json", `{"tool_input":{"questions":"no"}}`, `{"cwd":"/","tool_input":{"questions":[{"question":"Rotate the keyring?"}]}}`} {
+		if out := f.hookAskRaw(in); out != "" {
+			t.Fatalf("hook-ask spoke on %q: %s", in, out)
+		}
+	}
+}
+
+type panicReader struct{}
+
+func (panicReader) Read([]byte) (int, error) { panic("read failed") }
+
+func TestTheAskHookTurnsAPanicIntoSilence(t *testing.T) {
+	if out := (&ws{}).hookAsk(panicReader{}); out != "" {
+		t.Fatalf("hook-ask returned %q after a panic", out)
+	}
+}
+
+// A cache miss runs a local export, which can take seconds; the hook gives
+// up within its budget rather than hold the question.
+func TestTheAskHookGivesUpWhenTheExportOutlastsItsBudget(t *testing.T) {
+	d := t.TempDir()
+	slow := filepath.Join(d, "tafereel")
+	os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep 10\n"), 0o755)
+	clone := filepath.Join(d, "clone")
+	run(t, d, nil, "git", "init", "-q", clone)
+	proj := filepath.Join(d, "projects", "proj1")
+	os.MkdirAll(proj, 0o755)
+	in, _ := json.Marshal(map[string]any{"cwd": proj, "tool_input": map[string]any{"questions": []map[string]any{{"question": "Rotate the keyring?"}}}})
+	c := exec.Command(asksBin, "hook-ask")
+	c.Env = append(os.Environ(), "ASKS_TAFEREEL="+slow, "ASKS_CLONE="+clone, "ASKS_KEYS="+filepath.Join(d, "keys"),
+		"ASKS_PERSON=pat", "ASKS_ROOT="+filepath.Join(d, "projects"), "ASKS_STATE="+filepath.Join(d, "state"), "ASKS_CONFIG="+filepath.Join(d, "config"))
+	c.Stdin = strings.NewReader(string(in))
+	start := time.Now()
+	out, err := c.CombinedOutput()
+	if took := time.Since(start); err != nil || len(out) != 0 || took > hookAskBudget+2*time.Second {
+		t.Fatalf("hook-ask on a slow export: err %v, took %v, output %q", err, took, out)
+	}
+}
+
+// A done on an ask spooled before done refused asks is refused on replay:
+// it moves to spool.rejected and is not retried.
+func TestASpooledDoneOnAnAskIsRejectedOnReplayNotRetried(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Rotate the keyring?", "--why", "the audit waits"))
+	state := filepath.Join(f.dir, "state")
+	os.MkdirAll(state, 0o700)
+	line, _ := json.Marshal(spooled{"done", []string{id}, "proj1", time.Now().Unix()})
+	os.WriteFile(filepath.Join(state, "spool.jsonl"), append(line, '\n'), 0o600)
+	f.must("proj1", "sweep", "--local") // replays the spool
+	if b, _ := os.ReadFile(filepath.Join(state, "spool.jsonl")); len(b) != 0 {
+		t.Fatalf("the refused done stayed in the spool: %s", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(state, "spool.rejected")); !strings.Contains(string(b), "done would close it with no answer") {
+		t.Fatalf("the refused done was not kept in spool.rejected: %s", b)
+	}
+	if out := f.must("proj1", "list"); !strings.Contains(out, id) {
+		t.Fatalf("the replayed done closed the ask: %s", out)
 	}
 }

@@ -30,7 +30,11 @@ type errDown struct{ msg string }
 
 func (e errDown) Error() string { return "tafereel unreachable: " + e.msg }
 
-type ws struct{ c cfg }
+type ws struct {
+	c cfg
+	// ctx bounds the tafereel calls; nil means no bound.
+	ctx context.Context
+}
 
 type section struct {
 	Name string `json:"name"`
@@ -142,6 +146,12 @@ func (w *ws) tf(verb, agent string, args ...string) ([]byte, error) {
 	argv := append([]string{verb, "-repo", w.c.clone, "-roots", filepath.Join(w.c.keys, "roots"),
 		"-as", agent + "@" + w.c.person, "-key", filepath.Join(w.c.keys, agent+".key")}, args...)
 	cmd := exec.Command(w.c.tafereel, argv...)
+	if w.ctx != nil {
+		// Bounded: kill the call when the context ends, and stop waiting
+		// on pipes its children may still hold.
+		cmd = exec.CommandContext(w.ctx, w.c.tafereel, argv...)
+		cmd.WaitDelay = 100 * time.Millisecond
+	}
 	// A session's TAFEREEL_* settings (its clone, agent or token) are for
 	// its own workspace; asks names its own on the command line.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "TAFEREEL_") })
@@ -208,9 +218,13 @@ func (w *ws) exportLocalCached() ([]task, error) {
 		return nil, err
 	}
 	if os.MkdirAll(w.c.state, 0o700) == nil {
-		tmp := path + ".tmp"
-		if os.WriteFile(tmp, append([]byte(key+"\n"), out...), 0o600) == nil {
-			_ = os.Rename(tmp, path)
+		// A temp file of its own: two hooks can miss the cache at once.
+		if tmp, err := os.CreateTemp(w.c.state, "export-local-*.tmp"); err == nil {
+			_, werr := tmp.Write(append([]byte(key+"\n"), out...))
+			if cerr := tmp.Close(); werr == nil && cerr == nil {
+				_ = os.Rename(tmp.Name(), path)
+			}
+			_ = os.Remove(tmp.Name())
 		}
 	}
 	return parseExport(out), nil
@@ -364,15 +378,24 @@ func (w *ws) add(proj, worktree, q, why, check, due, def, blocks string, hold bo
 	if hold {
 		held = "1"
 	}
+	// Show what was already answered before filing, so a question asked
+	// before is read, not asked again. A failed read never blocks the add.
+	prior := ""
+	if tasks, _, err := w.export(); err == nil {
+		if found := w.priorAnswers(tasks, proj, q, 3); found != "" {
+			prior = "asked before? closed asks that match:\n" + found +
+				"if one answers this, drop the new ask with asks drop <id> \"answered in <A-n>\"\n"
+		}
+	}
 	id, err := w.file(proj, "a", map[string]string{"spec": q, "why": why, "check": check, "default": def, "project": proj},
 		map[string]string{"due": due, "worktree": worktree, "hold": held, "blocks": blocks})
 	if err != nil {
-		return "", err
+		return prior, err // printed even when the add is spooled
 	}
 	if err := w.write("ask", "asks", "-task", id, "-to", w.c.person, "-text", q); err != nil {
-		return "", fmt.Errorf("filed %s but the question was not asked: %w", shortID(id), err)
+		return prior, fmt.Errorf("filed %s but the question was not asked: %w", shortID(id), err)
 	}
-	return fmt.Sprintf("ok %s (%s), asked %s\n", shortID(id), proj, w.c.person), nil
+	return prior + fmt.Sprintf("ok %s (%s), asked %s\n", shortID(id), proj, w.c.person), nil
 }
 
 func (w *ws) deferWork(proj, worktree, work, when, check string, days int) (string, error) {
