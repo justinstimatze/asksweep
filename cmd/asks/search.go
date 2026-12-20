@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // A match is one item that shares enough of a query's words to be worth
@@ -77,7 +79,7 @@ func has(hay []string, q string) bool {
 		if len(short) > len(long) {
 			short, long = long, short
 		}
-		if len(short) >= 4 && strings.HasPrefix(long, short) {
+		if utf8.RuneCountInString(short) >= 4 && strings.HasPrefix(long, short) {
 			return true
 		}
 	}
@@ -85,7 +87,7 @@ func has(hay []string, q string) bool {
 }
 
 // search ranks the items against the query. Each query word is weighted by
-// how rare it is among the items, so a match on "currentbot" counts for more
+// how rare it is among the items, so a match on "keyring" counts for more
 // than one on "merge". An item matches when it holds at least half the
 // query's weight and at least two of its words (all of them for a one-word
 // query). Best first, then newest.
@@ -201,22 +203,38 @@ func (w *ws) searchCmd(query string, limit int) (string, error) {
 	return b.String(), nil
 }
 
-// closedAsks keeps the asks that are closed: the ones whose answer is the
-// thing to read before asking again.
-func closedAsks(tasks []task) []task {
+// answered is whether a closed ask carries an answer: the person's words,
+// or the default the sweep took. An ask dropped or closed with no answer
+// settles nothing, so only asks search shows it.
+func (t task) answered() bool {
+	if t.open() {
+		return false
+	}
+	for _, q := range t.Questions {
+		if q.Answer != nil {
+			return true
+		}
+	}
+	return t.defaulted() && t.sec("default") != ""
+}
+
+// answeredAsks keeps project proj's closed asks that carry an answer: the
+// ones to read before asking again. Another project's answers stay out,
+// since they can be that project's private business.
+func answeredAsks(tasks []task, proj string) []task {
 	var out []task
 	for _, t := range tasks {
-		if strings.HasPrefix(t.ID, "a-") && !t.open() {
+		if strings.HasPrefix(t.ID, "a-") && t.answered() && projectOf(t) == proj {
 			out = append(out, t)
 		}
 	}
 	return out
 }
 
-// priorAnswers is the closed asks that match q, up to n, as printed text;
-// "" when none does.
-func (w *ws) priorAnswers(tasks []task, q string, n int) string {
-	ms := search(closedAsks(tasks), q)
+// priorAnswers is project proj's answered asks that match q, up to n, as
+// printed text; "" when none does.
+func (w *ws) priorAnswers(tasks []task, proj, q string, n int) string {
+	ms := search(answeredAsks(tasks, proj), q)
 	var b strings.Builder
 	for i, m := range ms {
 		if i == n {
@@ -227,11 +245,21 @@ func (w *ws) priorAnswers(tasks []task, q string, n int) string {
 	return b.String()
 }
 
+// hookAskBudget is how long hook-ask may spend reading the clone. A cached
+// export reads in milliseconds; a miss runs a local export that can take
+// seconds, and the question must not wait on it.
+const hookAskBudget = 1500 * time.Millisecond
+
 // hookAsk is the PreToolUse hook on AskUserQuestion. For each question it
-// prints the closed asks that already answer something like it, read from
-// the local clone, as context for the agent; it never denies, and any error
-// or no match makes it silent.
-func (w *ws) hookAsk(stdin io.Reader) string {
+// prints the answered asks of the session's project that match it, read
+// from the local clone, as context for the agent; it never denies, and any
+// error, a read over budget, or no match makes it silent.
+func (w *ws) hookAsk(stdin io.Reader) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = ""
+		}
+	}()
 	var in struct {
 		Cwd       string `json:"cwd"`
 		ToolInput struct {
@@ -246,13 +274,20 @@ func (w *ws) hookAsk(stdin io.Reader) string {
 	if in.Cwd != "" {
 		_ = os.Chdir(in.Cwd)
 	}
+	proj, err := w.c.projectHere()
+	if err != nil || w.c.validProject(proj) != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hookAskBudget)
+	defer cancel()
+	w.ctx = ctx
 	tasks, err := w.exportLocalCached()
 	if err != nil {
 		return ""
 	}
 	var b strings.Builder
 	for _, q := range in.ToolInput.Questions {
-		if found := w.priorAnswers(tasks, q.Question, 3); found != "" {
+		if found := w.priorAnswers(tasks, proj, q.Question, 3); found != "" {
 			fmt.Fprintf(&b, "Asked before? %q matches closed asks:\n%s", oneLine(q.Question), found)
 		}
 	}
@@ -260,7 +295,7 @@ func (w *ws) hookAsk(stdin io.Reader) string {
 		return ""
 	}
 	b.WriteString("Read each match above. If one already answers this question, act on that answer and drop the question, or ask only what it leaves open and quote it. If this is a new question, continue.\n")
-	out, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
+	js, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
 		"hookEventName": "PreToolUse", "additionalContext": b.String()}})
-	return string(out) + "\n"
+	return string(js) + "\n"
 }

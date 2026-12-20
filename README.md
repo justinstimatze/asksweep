@@ -85,10 +85,12 @@ there:
 }
 ```
 
-`asks hook-ask` runs before each AskUserQuestion. It searches the closed asks in the local clone
-for each question and, when one matches, gives the agent the earlier question and its answer,
-ending "If this is a new question, continue." It never blocks the question, and it prints nothing
-when no closed ask matches or anything fails.
+`asks hook-ask` runs before each AskUserQuestion. It searches the session's project's answered asks
+in the local clone for each question and, when one matches, gives the agent the earlier question and
+its answer, ending "If this is a new question, continue." Only asks closed with an answer or a
+default count; another project's answers are never shown. It never blocks the question, and it
+prints nothing when no answered ask matches, when reading the clone takes over 1.5 s, or when
+anything fails.
 
 The hook reads the local clone only, so it never waits on the network, and prints nothing when
 there is nothing to say. Otherwise it shows the project's open asks (at most eight of this
@@ -133,8 +135,8 @@ tafereel binary):
 
 `asks search "<words>"` finds items, open or closed, in every project, whose question, why, answer,
 close note or comments hold most of the words (rare words count for more), and prints each with its
-answer. `asks add` runs the same search on the new question and prints any closed ask that matches,
-with its answer, before it files.
+answer. `asks add` searches the project's answered asks for the new question and prints any that
+match, with their answers, before it files.
 
 `asks done` and `asks drop` refuse another project's items unless given `--project NAME`. Every
 close records the project it came from and the absolute path of the checkout (or directory) it was

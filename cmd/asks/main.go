@@ -53,8 +53,8 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
                                        once LOGIN comments there or it closes (check gh-replied)
   asks doctor                          sync the clone with the remote (tafereel sync) and replay the write spool
   asks hook                            SessionStart: this project's open items, read locally; silent on any error
-  asks hook-ask                        PreToolUse on AskUserQuestion: closed asks matching each question, with their
-                                       answers, as context; read locally; silent on no match or any error
+  asks hook-ask                        PreToolUse on AskUserQuestion: this project's answered asks matching each
+                                       question, as context; read locally; silent on no match, a slow read or any error
 
 Every command takes --project NAME to act on another project than the git root's.
 Check kinds (copy one):
@@ -74,6 +74,9 @@ func main() {
 		return
 	}
 	if os.Args[1] == "hook-ask" {
+		// A hook that exits non-zero blocks the question, so a panic,
+		// in config too, ends silent and exit 0.
+		defer func() { _ = recover() }()
 		fmt.Print((&ws{c: config()}).hookAsk(os.Stdin))
 		return
 	}
@@ -230,7 +233,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 		return saveSpool(w.answer(pos[0], pos[1]))
 	case "search":
 		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-			return "", errors.New(`search takes one quoted string of words: asks search "review secret currentbot"`)
+			return "", errors.New(`search takes one quoted string of words: asks search "review key deploy bot"`)
 		}
 		return w.searchCmd(pos[0], *limit)
 	case "show":
