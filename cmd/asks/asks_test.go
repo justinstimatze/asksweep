@@ -750,6 +750,37 @@ func TestSearchStopsAtItsLimitAndSaysHowManyItLeftOut(t *testing.T) {
 	}
 }
 
+func TestSearchRefusesALimitUnderOne(t *testing.T) {
+	f := newFixture(t)
+	f.must("proj1", "add", "Archive the harbor ledger before March?", "--why", "the audit waits")
+	for _, n := range []string{"0", "-1"} {
+		f.refused("proj1", "--limit is "+n, "search", "harbor ledger", "--limit="+n)
+	}
+}
+
+// Two shared words are not enough when they carry under half the query's weight.
+func TestSearchLeavesOutAnItemHoldingUnderHalfTheQuerysWeight(t *testing.T) {
+	items := []task{{ID: "a-1", Title: "harbor ledger"}, {ID: "a-2", Title: "harbor ledger audit scan pages"}}
+	got := search(items, "harbor ledger audit scan pages drive")
+	if len(got) != 1 || got[0].t.ID != "a-2" {
+		t.Fatalf("search returned %v, want only a-2", got)
+	}
+}
+
+// One rare word can carry over half the query's weight; it is still one word.
+func TestSearchNeedsTwoOfAQuerysWords(t *testing.T) {
+	items := []task{{ID: "a-1", Title: "lighthouse paint"}}
+	for i := range 9 {
+		items = append(items, task{ID: fmt.Sprintf("a-%d", i+2), Title: "keyring"})
+	}
+	if got := search(items, "lighthouse keyring"); len(got) != 0 {
+		t.Fatalf("search matched on one word of two: %v", got)
+	}
+	if got := search(items, "lighthouse"); len(got) != 1 || got[0].t.ID != "a-1" {
+		t.Fatalf("a one-word query returned %v, want a-1", got)
+	}
+}
+
 // An ask closed with no answer settles nothing: search shows it, with the
 // close note, but neither add nor the hook offers it as an answer.
 func TestADroppedAskShowsInSearchButNotAsAPriorAnswer(t *testing.T) {
@@ -850,6 +881,24 @@ func TestTheAskHookGivesUpWhenTheExportOutlastsItsBudget(t *testing.T) {
 	out, err := c.CombinedOutput()
 	if took := time.Since(start); err != nil || len(out) != 0 || took > hookAskBudget+2*time.Second {
 		t.Fatalf("hook-ask on a slow export: err %v, took %v, output %q", err, took, out)
+	}
+}
+
+// The budget covers the hook's git calls too, not only the export.
+func TestTheAskHookGivesUpWhenGitOutlastsItsBudget(t *testing.T) {
+	d := t.TempDir()
+	bin := filepath.Join(d, "bin")
+	os.MkdirAll(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 10\n"), 0o755)
+	in, _ := json.Marshal(map[string]any{"cwd": d, "tool_input": map[string]any{"questions": []map[string]any{{"question": "Rotate the keyring?"}}}})
+	c := exec.Command(asksBin, "hook-ask")
+	c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "ASKS_CLONE="+filepath.Join(d, "clone"), "ASKS_KEYS="+filepath.Join(d, "keys"),
+		"ASKS_PERSON=pat", "ASKS_ROOT="+filepath.Join(d, "projects"), "ASKS_STATE="+filepath.Join(d, "state"), "ASKS_CONFIG="+filepath.Join(d, "config"))
+	c.Stdin = strings.NewReader(string(in))
+	start := time.Now()
+	out, err := c.CombinedOutput()
+	if took := time.Since(start); err != nil || len(out) != 0 || took > hookAskBudget+2*time.Second {
+		t.Fatalf("hook-ask on a slow git: err %v, took %v, output %q", err, took, out)
 	}
 }
 

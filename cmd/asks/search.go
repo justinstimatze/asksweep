@@ -257,16 +257,40 @@ func (w *ws) priorAnswers(tasks []task, proj, q string, n int) string {
 	return b.String()
 }
 
-// hookAskBudget is how long hook-ask may spend reading the clone. A cached
-// export reads in milliseconds; a miss runs a local export that can take
-// seconds, and the question must not wait on it.
+// hookAskBudget is how long hook-ask may take in all: its input, its git
+// calls, the export and the matching. A cached export reads in
+// milliseconds; a miss runs a local export that can take seconds, and the
+// question must not wait on it.
 const hookAskBudget = 1500 * time.Millisecond
+
+// hookAskGrace is how long past the budget hook-ask waits for a killed
+// export to be reaped.
+const hookAskGrace = 200 * time.Millisecond
 
 // hookAsk is the PreToolUse hook on AskUserQuestion. For each question it
 // prints the answered asks of the session's project that match it, read
 // from the local clone, as context for the agent; it never denies, and any
-// error, a read over budget, or no match makes it silent.
-func (w *ws) hookAsk(stdin io.Reader) (out string) {
+// error, a run over budget, or no match makes it silent.
+func (w *ws) hookAsk(stdin io.Reader) string {
+	ctx, cancel := context.WithTimeout(context.Background(), hookAskBudget)
+	defer cancel()
+	w.ctx = ctx
+	done := make(chan string, 1)
+	go func() { done <- w.hookAskText(stdin) }()
+	select {
+	case out := <-done:
+		return out
+	case <-ctx.Done():
+	}
+	select {
+	case <-done:
+	case <-time.After(hookAskGrace):
+	}
+	return ""
+}
+
+// hookAskText is hookAsk's work, without its budget.
+func (w *ws) hookAskText(stdin io.Reader) (out string) {
 	defer func() {
 		if recover() != nil {
 			out = ""
@@ -290,9 +314,6 @@ func (w *ws) hookAsk(stdin io.Reader) (out string) {
 	if err != nil || w.c.validProject(proj) != nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), hookAskBudget)
-	defer cancel()
-	w.ctx = ctx
 	tasks, err := w.exportLocalCached()
 	if err != nil {
 		return ""

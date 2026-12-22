@@ -235,6 +235,9 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
 			return "", errors.New(`search takes one quoted string of words: asks search "review key deploy bot"`)
 		}
+		if *limit < 1 {
+			return "", fmt.Errorf("refused: --limit is %d, and search prints at least 1 match", *limit)
+		}
 		return w.searchCmd(pos[0], *limit)
 	case "show":
 		if len(pos) != 1 {
