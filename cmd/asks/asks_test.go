@@ -873,3 +873,66 @@ func TestASpooledDoneOnAnAskIsRejectedOnReplayNotRetried(t *testing.T) {
 		t.Fatalf("the replayed done closed the ask: %s", out)
 	}
 }
+
+// The sweep stores the default it took as an answer; neither search nor the
+// hook may show it as the person's.
+func TestADefaultTheSweepTookIsNotShownAsThePersonsAnswer(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Rotate the lighthouse keyring?", "--why", "the audit waits", "--due", "2026-11-20", "--default", "leave it alone"))
+	f.must("proj1", "sweep")
+	f.must("proj1", "sweep", "--local")
+	for name, out := range map[string]string{"search": f.must("proj1", "search", "rotate lighthouse keyring"),
+		"hook-ask": f.hookAsk("proj1", "Should we rotate the lighthouse keyring?")} {
+		if !strings.Contains(out, id) || !strings.Contains(out, "default taken, nobody answered: leave it alone") || strings.Contains(out, "answer: leave") {
+			t.Fatalf("%s did not say the default was taken with no answer: %s", name, out)
+		}
+	}
+}
+
+func TestAnAnswerAboutOneNumberIsNotOfferedForAnother(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Merge PR 40?", "--why", "the release waits"))
+	f.must("proj1", "answer", id, "yes")
+	f.must("proj1", "sweep", "--local")
+	if out := f.hookAsk("proj1", "Should we merge PR 41?"); out != "" {
+		t.Fatalf("hook-ask offered PR 40's answer for PR 41: %s", out)
+	}
+	if out := f.hookAsk("proj1", "Should we merge PR 40?"); !strings.Contains(out, id) {
+		t.Fatalf("hook-ask did not offer PR 40's answer for PR 40: %q", out)
+	}
+}
+
+// failOnce puts a tafereel in front of the real one that fails the first
+// call of verb, as when a write is refused halfway through a command.
+func (f *fixture) failOnce(verb string) {
+	real, mark := tafereelBin(f.t), filepath.Join(f.dir, "failed-"+verb)
+	stub := filepath.Join(f.dir, "tafereel-"+verb)
+	os.WriteFile(stub, []byte(fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = %s ] && [ ! -e '%s' ]; then : > '%s'; echo refused >&2; exit 1; fi\nexec '%s' \"$@\"\n", verb, mark, mark, real)), 0o755)
+	f.env = append(f.env, "ASKS_TAFEREEL="+stub)
+}
+
+func TestAnAskLeftOpenByAHalfFinishedCommandCanStillBeAnswered(t *testing.T) {
+	for _, tc := range []struct{ name, verb, again string }{
+		{"the add stopped before its question", "ask", "yes, rotate it"},
+		{"the answer was saved but not closed", "close", "yes, rotate it"},
+		{"the saved answer is then replaced", "close", "no, wait for March"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.failOnce(tc.verb)
+			out, ok := f.asks("proj1", "add", "Rotate the lighthouse keyring?", "--why", "the audit waits")
+			if tc.verb == "ask" && ok {
+				t.Fatalf("the add did not fail: %s", out)
+			}
+			id := "A-1"
+			if tc.verb == "close" {
+				id = idOf(t, out)
+				f.refused("proj1", "did not close it", "answer", id, "yes, rotate it")
+			}
+			f.must("proj1", "answer", id, tc.again)
+			if out := f.must("proj1", "search", "rotate lighthouse keyring"); !strings.Contains(out, "answer: "+tc.again) || strings.Contains(out, "open since") {
+				t.Fatalf("the ask was not closed with its answer: %s", out)
+			}
+		})
+	}
+}

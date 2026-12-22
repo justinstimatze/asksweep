@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -37,15 +38,20 @@ func init() {
 }
 
 // words is the text's search terms: lower case, letters and digits only,
-// three characters or more, common words left out, each once.
+// three characters or more, common words left out, each once. A number
+// counts at any length: it is what tells PR 40 from PR 41.
 func words(s string) []string {
 	var out []string
 	for _, w := range wordRe.FindAllString(strings.ToLower(s), -1) {
-		if len([]rune(w)) >= 3 && !stopWords[w] && !slices.Contains(out, w) {
+		if (isNumber(w) || utf8.RuneCountInString(w) >= 3) && !stopWords[w] && !slices.Contains(out, w) {
 			out = append(out, w)
 		}
 	}
 	return out
+}
+
+func isNumber(w string) bool {
+	return strings.IndexFunc(w, func(r rune) bool { return !unicode.IsDigit(r) }) < 0
 }
 
 // haystack is every text an item carries: the question or work, why, the
@@ -69,11 +75,15 @@ func haystack(t task) []string {
 
 // has is whether the item's words hold the query word: the same word, or
 // one starting with the other when the shorter is four characters or more,
-// so "secret" finds "secrets" and "reviews" finds "review".
+// so "secret" finds "secrets" and "reviews" finds "review". A number only
+// matches itself.
 func has(hay []string, q string) bool {
 	for _, h := range hay {
 		if h == q {
 			return true
+		}
+		if isNumber(h) || isNumber(q) {
+			continue
 		}
 		short, long := h, q
 		if len(short) > len(long) {
@@ -139,20 +149,22 @@ func search(tasks []task, query string) []match {
 	return out
 }
 
-// settled is what closed the item, in its own words: the person's answer,
-// else the default the sweep applied, else the close note without the
-// closed-from:<project> (<path>) prefix every close carries.
+// settled is what closed the item, in its own words: the person's latest
+// answer, else the default the sweep applied, else the close note without
+// the closed-from:<project> (<path>) prefix every close carries. The sweep
+// stores a default as an answer, so on a defaulted ask an answer with the
+// default's text is the default, not the person's word.
 func (w *ws) settled(t task) string {
-	for _, q := range t.Questions {
-		if q.Answer != nil {
-			return "answer: " + q.Answer.Text
-		}
+	def := strings.TrimSpace(t.sec("default"))
+	took := t.defaulted() && def != ""
+	if a := t.lastAnswer(); a != "" && !(took && strings.TrimSpace(a) == def) {
+		return "answer: " + a
 	}
 	if t.Closed == nil {
 		return ""
 	}
-	if t.defaulted() && t.sec("default") != "" {
-		return "default taken: " + t.sec("default")
+	if took {
+		return "default taken, nobody answered: " + def
 	}
 	note := t.Closed.Text
 	if rest, ok := strings.CutPrefix(note, "closed-from:"); ok {
