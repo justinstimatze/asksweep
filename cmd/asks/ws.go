@@ -141,6 +141,16 @@ func (t task) openQuestion(person string) *question {
 	return nil
 }
 
+// lastAnswer is the text of the ask's latest answered question, or "".
+func (t task) lastAnswer() string {
+	for _, q := range slices.Backward(t.Questions) {
+		if q.Answer != nil {
+			return q.Answer.Text
+		}
+	}
+	return ""
+}
+
 // tf runs one tafereel verb on the workspace as agent.
 func (w *ws) tf(verb, agent string, args ...string) ([]byte, error) {
 	argv := append([]string{verb, "-repo", w.c.clone, "-roots", filepath.Join(w.c.keys, "roots"),
@@ -470,17 +480,34 @@ func (w *ws) closeItem(proj, id, how, text string) (string, error) {
 	return fmt.Sprintf("ok %s %s\n", shortID(t.ID), verb), nil
 }
 
+// answer records the person's words on an open ask and closes it. An ask
+// can be open with no open question: its add stopped before the question
+// was asked, or an earlier answer was saved and its close failed. Then the
+// question is asked first, unless these same words are already its answer.
 func (w *ws) answer(id, text string) (string, error) {
 	t, err := w.find(id)
 	if err != nil {
 		return "", err
 	}
-	q := t.openQuestion(w.c.person)
-	if q == nil {
-		return "", fmt.Errorf("%s has no open question for %s", shortID(t.ID), w.c.person)
+	if !strings.HasPrefix(t.ID, "a-") {
+		return "", fmt.Errorf("%s is a loose end, not an ask; close it with asks done %s", shortID(t.ID), shortID(t.ID))
 	}
-	if err := w.write("answer", "asks", "-task", t.ID, "-answers", fmt.Sprintf("Q%d", q.N), "-text", text); err != nil {
-		return "", err
+	q := t.openQuestion(w.c.person)
+	if q == nil && t.lastAnswer() != text {
+		if err := w.write("ask", "asks", "-task", t.ID, "-to", w.c.person, "-text", t.sec("spec")); err != nil {
+			return "", err
+		}
+		if t, err = w.find(id); err != nil {
+			return "", err
+		}
+		if q = t.openQuestion(w.c.person); q == nil {
+			return "", fmt.Errorf("%s has no open question for %s", shortID(t.ID), w.c.person)
+		}
+	}
+	if q != nil {
+		if err := w.write("answer", "asks", "-task", t.ID, "-answers", fmt.Sprintf("Q%d", q.N), "-text", text); err != nil {
+			return "", err
+		}
 	}
 	reason := fmt.Sprintf("closed-from:%s (%s) answered by %s, recorded by asks@%s: %s", projectOf(t), w.origin(), w.c.person, w.c.person, text)
 	if err := w.write("close", "asks", "-task", t.ID, "-outcome", "done-elsewhere", "-text", reason); err != nil {

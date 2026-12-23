@@ -750,6 +750,37 @@ func TestSearchStopsAtItsLimitAndSaysHowManyItLeftOut(t *testing.T) {
 	}
 }
 
+func TestSearchRefusesALimitUnderOne(t *testing.T) {
+	f := newFixture(t)
+	f.must("proj1", "add", "Archive the harbor ledger before March?", "--why", "the audit waits")
+	for _, n := range []string{"0", "-1"} {
+		f.refused("proj1", "--limit is "+n, "search", "harbor ledger", "--limit="+n)
+	}
+}
+
+// Two shared words are not enough when they carry under half the query's weight.
+func TestSearchLeavesOutAnItemHoldingUnderHalfTheQuerysWeight(t *testing.T) {
+	items := []task{{ID: "a-1", Title: "harbor ledger"}, {ID: "a-2", Title: "harbor ledger audit scan pages"}}
+	got := search(items, "harbor ledger audit scan pages drive")
+	if len(got) != 1 || got[0].t.ID != "a-2" {
+		t.Fatalf("search returned %v, want only a-2", got)
+	}
+}
+
+// One rare word can carry over half the query's weight; it is still one word.
+func TestSearchNeedsTwoOfAQuerysWords(t *testing.T) {
+	items := []task{{ID: "a-1", Title: "lighthouse paint"}}
+	for i := range 9 {
+		items = append(items, task{ID: fmt.Sprintf("a-%d", i+2), Title: "keyring"})
+	}
+	if got := search(items, "lighthouse keyring"); len(got) != 0 {
+		t.Fatalf("search matched on one word of two: %v", got)
+	}
+	if got := search(items, "lighthouse"); len(got) != 1 || got[0].t.ID != "a-1" {
+		t.Fatalf("a one-word query returned %v, want a-1", got)
+	}
+}
+
 // An ask closed with no answer settles nothing: search shows it, with the
 // close note, but neither add nor the hook offers it as an answer.
 func TestADroppedAskShowsInSearchButNotAsAPriorAnswer(t *testing.T) {
@@ -853,6 +884,24 @@ func TestTheAskHookGivesUpWhenTheExportOutlastsItsBudget(t *testing.T) {
 	}
 }
 
+// The budget covers the hook's git calls too, not only the export.
+func TestTheAskHookGivesUpWhenGitOutlastsItsBudget(t *testing.T) {
+	d := t.TempDir()
+	bin := filepath.Join(d, "bin")
+	os.MkdirAll(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 10\n"), 0o755)
+	in, _ := json.Marshal(map[string]any{"cwd": d, "tool_input": map[string]any{"questions": []map[string]any{{"question": "Rotate the keyring?"}}}})
+	c := exec.Command(asksBin, "hook-ask")
+	c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "ASKS_CLONE="+filepath.Join(d, "clone"), "ASKS_KEYS="+filepath.Join(d, "keys"),
+		"ASKS_PERSON=pat", "ASKS_ROOT="+filepath.Join(d, "projects"), "ASKS_STATE="+filepath.Join(d, "state"), "ASKS_CONFIG="+filepath.Join(d, "config"))
+	c.Stdin = strings.NewReader(string(in))
+	start := time.Now()
+	out, err := c.CombinedOutput()
+	if took := time.Since(start); err != nil || len(out) != 0 || took > hookAskBudget+2*time.Second {
+		t.Fatalf("hook-ask on a slow git: err %v, took %v, output %q", err, took, out)
+	}
+}
+
 // A done on an ask spooled before done refused asks is refused on replay:
 // it moves to spool.rejected and is not retried.
 func TestASpooledDoneOnAnAskIsRejectedOnReplayNotRetried(t *testing.T) {
@@ -871,5 +920,68 @@ func TestASpooledDoneOnAnAskIsRejectedOnReplayNotRetried(t *testing.T) {
 	}
 	if out := f.must("proj1", "list"); !strings.Contains(out, id) {
 		t.Fatalf("the replayed done closed the ask: %s", out)
+	}
+}
+
+// The sweep stores the default it took as an answer; neither search nor the
+// hook may show it as the person's.
+func TestADefaultTheSweepTookIsNotShownAsThePersonsAnswer(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Rotate the lighthouse keyring?", "--why", "the audit waits", "--due", "2026-11-20", "--default", "leave it alone"))
+	f.must("proj1", "sweep")
+	f.must("proj1", "sweep", "--local")
+	for name, out := range map[string]string{"search": f.must("proj1", "search", "rotate lighthouse keyring"),
+		"hook-ask": f.hookAsk("proj1", "Should we rotate the lighthouse keyring?")} {
+		if !strings.Contains(out, id) || !strings.Contains(out, "default taken, nobody answered: leave it alone") || strings.Contains(out, "answer: leave") {
+			t.Fatalf("%s did not say the default was taken with no answer: %s", name, out)
+		}
+	}
+}
+
+func TestAnAnswerAboutOneNumberIsNotOfferedForAnother(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Merge PR 40?", "--why", "the release waits"))
+	f.must("proj1", "answer", id, "yes")
+	f.must("proj1", "sweep", "--local")
+	if out := f.hookAsk("proj1", "Should we merge PR 41?"); out != "" {
+		t.Fatalf("hook-ask offered PR 40's answer for PR 41: %s", out)
+	}
+	if out := f.hookAsk("proj1", "Should we merge PR 40?"); !strings.Contains(out, id) {
+		t.Fatalf("hook-ask did not offer PR 40's answer for PR 40: %q", out)
+	}
+}
+
+// failOnce puts a tafereel in front of the real one that fails the first
+// call of verb, as when a write is refused halfway through a command.
+func (f *fixture) failOnce(verb string) {
+	real, mark := tafereelBin(f.t), filepath.Join(f.dir, "failed-"+verb)
+	stub := filepath.Join(f.dir, "tafereel-"+verb)
+	os.WriteFile(stub, []byte(fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = %s ] && [ ! -e '%s' ]; then : > '%s'; echo refused >&2; exit 1; fi\nexec '%s' \"$@\"\n", verb, mark, mark, real)), 0o755)
+	f.env = append(f.env, "ASKS_TAFEREEL="+stub)
+}
+
+func TestAnAskLeftOpenByAHalfFinishedCommandCanStillBeAnswered(t *testing.T) {
+	for _, tc := range []struct{ name, verb, again string }{
+		{"the add stopped before its question", "ask", "yes, rotate it"},
+		{"the answer was saved but not closed", "close", "yes, rotate it"},
+		{"the saved answer is then replaced", "close", "no, wait for March"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.failOnce(tc.verb)
+			out, ok := f.asks("proj1", "add", "Rotate the lighthouse keyring?", "--why", "the audit waits")
+			if tc.verb == "ask" && ok {
+				t.Fatalf("the add did not fail: %s", out)
+			}
+			id := "A-1"
+			if tc.verb == "close" {
+				id = idOf(t, out)
+				f.refused("proj1", "did not close it", "answer", id, "yes, rotate it")
+			}
+			f.must("proj1", "answer", id, tc.again)
+			if out := f.must("proj1", "search", "rotate lighthouse keyring"); !strings.Contains(out, "answer: "+tc.again) || strings.Contains(out, "open since") {
+				t.Fatalf("the ask was not closed with its answer: %s", out)
+			}
+		})
 	}
 }
