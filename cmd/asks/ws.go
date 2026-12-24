@@ -151,8 +151,13 @@ func (t task) lastAnswer() string {
 	return ""
 }
 
-// tf runs one tafereel verb on the workspace as agent.
+// tf runs one tafereel verb on the workspace as agent. "asks" stands for this
+// machine's writer, ASKS_AGENT: two machines writing as one identity fork its
+// lane, so each machine after the first has its own.
 func (w *ws) tf(verb, agent string, args ...string) ([]byte, error) {
+	if agent == "asks" {
+		agent = w.c.agent
+	}
 	argv := append([]string{verb, "-repo", w.c.clone, "-roots", filepath.Join(w.c.keys, "roots"),
 		"-as", agent + "@" + w.c.person, "-key", filepath.Join(w.c.keys, agent+".key")}, args...)
 	cmd := exec.Command(w.c.tafereel, argv...)
@@ -509,7 +514,7 @@ func (w *ws) answer(id, text string) (string, error) {
 			return "", err
 		}
 	}
-	reason := fmt.Sprintf("closed-from:%s (%s) answered by %s, recorded by asks@%s: %s", projectOf(t), w.origin(), w.c.person, w.c.person, text)
+	reason := fmt.Sprintf("closed-from:%s (%s) answered by %s, recorded by %s@%s: %s", projectOf(t), w.origin(), w.c.person, w.c.agent, w.c.person, text)
 	if err := w.write("close", "asks", "-task", t.ID, "-outcome", "done-elsewhere", "-text", reason); err != nil {
 		return "", fmt.Errorf("answered %s but did not close it: %w", shortID(t.ID), err)
 	}
