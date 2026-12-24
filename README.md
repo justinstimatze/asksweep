@@ -117,6 +117,56 @@ tafereel binary):
     PATH=/home/you/go/bin:/usr/local/bin:/usr/bin:/bin
     0 * * * * asks sweep
 
+## Watching: `asks watch`
+
+`asks watch` keeps every open ask for you, from all projects, in one terminal pane, and takes your
+answers there. It is made for a small tmux pane (60 columns by 12 lines; it works at 30 by 5):
+
+```
+NEEDS YOU  12 open, 2 overdue · read 14:02
+>late  A-2314 harbor     Postgres or SQLite for the job queu…
+ late  A-2290 site-tools Drop Node 20 support?
+ today A-2301 lantern    Publish the beta notes today?
+ 01-05 A-2307 orchard    Which irrigation plan?
++8 more ↑0 ↓8 · enter open · a answer · s snooze · q quit
+```
+
+Overdue asks come first, then by due date, then those with none.
+
+| key                | what it does                                                                  |
+| ------------------ | ----------------------------------------------------------------------------- |
+| up, down, `k`, `j` | select an ask; in an open one, scroll                                         |
+| Enter              | open the ask whole; Esc goes back                                             |
+| `a`                | answer the selected ask                                                       |
+| `2314 yes`         | answer A-2314 from the list (`A-2314 yes` works too); an id alone opens it    |
+| `s`                | snooze it until a date: `2027-01-15`, `jan 15`, `3w`                          |
+| `r`                | read again now                                                                |
+| `q`, Ctrl-C        | quit, once an answer being saved is saved                                     |
+
+An answer is saved only after a second Enter, on a screen that names the ask and shows your words. It
+goes to the ask named there, whatever has moved in the list since.
+
+The list is read again every minute and after each answer. When a read fails or the workspace
+remote can't be reached, the list stays and its first line says NOT UPDATED. With no terminal on
+stdin or stdout, `asks watch` prints the list once and exits.
+
+### Snoozing
+
+`asks snooze A-17 2027-01-15` (or `"jan 15"`, `3w`) does the same as `s`. A snoozed ask stays open
+but leaves `asks watch` and `asks list --mine`, and new sessions are not shown it, until that date.
+The sweep does not apply its default before the date or on it; if the ask is past due by then, its
+default applies the day after. Its check still runs, and closes it if it passes. `asks list --mine
+--snoozed` lists what you put off, and `asks snooze A-17 off` brings one back.
+
+### Telling a session its answer
+
+Set `ASKS_ON_ANSWER` to a command, and it runs after every answer you give, from `asks watch` or
+`asks answer`, with the ask as JSON on stdin. It gets the fields `asks show --json` prints, among
+them `id`, `project`, `worktree`, `raised_by`, `text` (the question) and `answer`. The value is a
+program and its arguments, split at spaces and run with no shell; `~/` is expanded in the config
+file only, at the start of the value. It has five seconds, and then it is stopped. If it fails you
+are told, and the answer stays saved. It does not run for a default the sweep applies.
+
 ## Items
 
 - An **ask** (`A-17`) is a question for you. It is due seven days out unless `--due` says
@@ -214,6 +264,7 @@ ASKS_GROUPS=work
 | `ASKS_AGENT`    | `asks`                               | this machine's writer; a second machine needs its own (`setup/join-machine.sh`) |
 | `ASKS_GROUPS`   | unset                                | comma-separated directories under the root that hold projects  |
 | `ASKS_LINKS`    | `~/.config/tafereel/asks/links`      | other tafereel workspaces `--task` can post answers to         |
+| `ASKS_ON_ANSWER` | unset                               | a command run after each answer, given the ask as JSON (see above) |
 
 A write that can't reach the workspace remote is spooled under `ASKS_STATE` and replayed by the
 next write or sweep; `asks doctor` syncs the clone and replays the spool by hand.

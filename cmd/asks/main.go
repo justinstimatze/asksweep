@@ -37,12 +37,17 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
   asks drop <id> "<reason>"
   asks link <id> WS:ID                 name the task an open ask blocks, as --task does at add
   asks answer <id> "<answer>"          from any project; records %[1]s's answer and closes the ask
+  asks snooze <id> <date>              put an ask off until 2027-01-15, "jan 15" or 3w: it stays open, leaves list --mine,
+                                       and takes no default before then; "off" brings it back; from any project
+  asks watch                           a live view of %[1]s's open asks, to read, answer and snooze them;
+                                       with no terminal on stdout it prints the list once
   asks search "<words>" [--limit N]    every item, open or closed, in every project, whose text, answer, close note
                                        or comments hold most of the words; prints each with its answer (default 10)
   asks show <id> [--json]              one item whole, open or closed, from any project: the full question, --why,
                                        default, due date, hold, check, linked task, who raised it and when, comments
   asks list [--mine | --all] [--worktree NAME] [--full | --json]
                                        default: this project's open items; --defaulted: asks closed by their default;
+                                       --mine leaves out snoozed asks; --snoozed: only those;
                                        --full: each item whole, as show prints it; --json: the same fields as an array
   asks sweep [--local]                 as sweep@%[1]s: close items whose check passed or that expired,
                                        and answer asks past their due date with their default
@@ -92,7 +97,7 @@ func main() {
 
 // dispatch runs one command. spool says whether a write that fails because
 // tafereel is unreachable may go to the spool (false while replaying it).
-func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
+func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err error) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(new(strings.Builder))
 	why := fs.String("why", "", "add: what the answer unblocks")
@@ -109,6 +114,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	defaulted := fs.Bool("defaulted", false, "list: asks closed by their default")
 	blocks := fs.String("task", "", "add: the task in another tafereel workspace this ask blocks, as WORKSPACE:ID from the links file; the answer is posted on it")
 	hold := fs.Bool("hold", false, "add: keep the ask the person's (irreversible, spends money, touches security): the sweep never applies its default")
+	snoozed := fs.Bool("snoozed", false, "list: only snoozed asks")
 	full := fs.Bool("full", false, "list: print each item whole, as show does")
 	asJSON := fs.Bool("json", false, "show, list: print every field as JSON")
 	local := fs.Bool("local", false, "sweep: skip checks that need the network")
@@ -128,11 +134,13 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 	if _, err := os.Stat(c.clone); os.IsNotExist(err) {
 		return "", fmt.Errorf("no asks workspace at %s: run setup/setup-workspace.sh from a clone of github.com/justinstimatze/asksweep, then retry", c.clone)
 	}
-	if cmd != "list" && cmd != "show" && cmd != "search" && cmd != "sweep" && spool {
-		w.replay()
+	if cmd != "list" && cmd != "show" && cmd != "search" && cmd != "sweep" && cmd != "watch" && spool {
+		if notes := w.replay(); notes != "" {
+			defer func() { out = notes + out }()
+		}
 	}
 	proj := *project
-	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "show" && cmd != "search" {
+	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "snooze" && cmd != "watch" && cmd != "show" && cmd != "search" {
 		if proj, err = c.projectHere(); err != nil {
 			return "", err
 		}
@@ -231,6 +239,24 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 			return "", errors.New(`answer takes an id and the answer: asks answer A-17 "yes"`)
 		}
 		return saveSpool(w.answer(pos[0], pos[1]))
+	case "snooze":
+		if len(pos) < 2 {
+			return "", errors.New(`snooze takes an id and a date: asks snooze A-17 2027-01-15 (or "jan 15", 3w, off)`)
+		}
+		day := ""
+		if when := strings.Join(pos[1:], " "); !strings.EqualFold(when, "off") {
+			if day, err = parseDay(when, c.today); err != nil {
+				return "", err
+			}
+			// The spool keeps the date, not "3w", which would move by the replay.
+			args = []string{pos[0], day}
+		}
+		return saveSpool(w.snooze(pos[0], day))
+	case "watch":
+		if len(pos) > 0 {
+			return "", errors.New("watch takes no arguments")
+		}
+		return w.watch()
 	case "search":
 		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
 			return "", errors.New(`search takes one quoted string of words: asks search "review key deploy bot"`)
@@ -248,22 +274,27 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (string, error) {
 		if *full && *asJSON {
 			return "", errors.New("list takes --full or --json, not both")
 		}
-		return w.list(proj, *worktree, *mine, *all, *defaulted, *full, *asJSON)
+		return w.list(proj, *worktree, *mine, *all, *defaulted, *snoozed, *full, *asJSON)
 	case "sweep":
-		w.replay()
-		return w.sweep(*local)
+		notes := w.replay()
+		out, err := w.sweep(*local)
+		return notes + out, err
 	case "inbox":
 		return w.inbox(*owner, proj)
 	}
 	return "", fmt.Errorf("unknown command %q; asks -h lists them", cmd)
 }
 
-// parse lets flags come before or after the positional arguments.
+// parse lets flags come before or after the positional arguments. Everything
+// after -- is positional, so an answer may start with a dash.
 func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for {
 		if err := fs.Parse(args); err != nil {
 			return nil, fmt.Errorf("%v; asks -h lists the flags", err)
+		}
+		if n := len(args) - fs.NArg(); n > 0 && args[n-1] == "--" {
+			return append(pos, fs.Args()...), nil
 		}
 		args = fs.Args()
 		if len(args) == 0 {

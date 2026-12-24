@@ -29,6 +29,7 @@ type item struct {
 	Default  string    `json:"default,omitempty"`
 	Due      string    `json:"due,omitempty"`
 	PastDue  bool      `json:"past_due,omitempty"`
+	Snoozed  string    `json:"snoozed_until,omitempty"`
 	Hold     bool      `json:"hold,omitempty"`
 	When     string    `json:"when,omitempty"`
 	Expires  string    `json:"expires,omitempty"`
@@ -48,6 +49,9 @@ func (w *ws) item(t task) item {
 		Hold:    t.held(), When: t.sec("when"), Check: t.sec("check"), Task: t.blocks(), Closed: t.Closed, Comments: t.Comments}
 	if d, _ := strconv.Atoi(t.sec("days")); d > 0 && t.open() {
 		it.Expires = time.Unix(t.LastAt, 0).AddDate(0, 0, d).Format(time.DateOnly)
+	}
+	if t.open() && w.snoozed(t) {
+		it.Snoozed = t.snoozeDate()
 	}
 	for _, q := range t.Questions {
 		if q.To == w.c.person && q.Answer != nil {
@@ -79,6 +83,7 @@ func (w *ws) text(t task) string {
 	field("why", it.Why)
 	field("default", it.Default)
 	field("due", it.Due)
+	field("snoozed until", it.Snoozed)
 	if it.Hold {
 		field("hold", "yes, the default is only a recommendation and is never applied")
 	}

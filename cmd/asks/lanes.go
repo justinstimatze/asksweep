@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,16 @@ import (
 // pushes this clone's pending events and fails with "lane forked" when another
 // clone wrote as the same agent.
 func (w *ws) reachable() error {
-	out, err := exec.Command("git", "-C", w.c.clone, "ls-remote", "--exit-code", "origin", "refs/tafereel/policy*").CombinedOutput()
+	ctx := w.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", w.c.clone, "ls-remote", "--exit-code", "origin", "refs/tafereel/policy*")
+	cmd.WaitDelay = 100 * time.Millisecond
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return errDown{msg: "no answer from the remote in time"}
+	}
 	if err != nil {
 		return errDown{msg: firstLine(strings.TrimSpace(string(out)))}
 	}
@@ -74,15 +84,17 @@ func (w *ws) spoolLen() int {
 
 // replay runs each spooled write once more, under the spool's lock. A write
 // that is still unreachable stays; one that ran or was refused leaves, and a
-// refusal is kept in spool.rejected with its reason.
-func (w *ws) replay() {
+// refusal is kept in spool.rejected with its reason. It returns what
+// ASKS_ON_ANSWER reported for the answers it sent, "" when nothing failed.
+func (w *ws) replay() string {
+	var notes strings.Builder
 	f, err := os.OpenFile(w.spoolPath(), os.O_RDWR, 0o600)
 	if err != nil {
-		return
+		return ""
 	}
 	defer f.Close()
 	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
-		return
+		return ""
 	}
 	raw, _ := os.ReadFile(w.spoolPath())
 	var keep []string
@@ -93,9 +105,12 @@ func (w *ws) replay() {
 		}
 		args := s.Args
 		if s.Project != "" {
-			args = append(args, "--project", s.Project)
+			args = append([]string{"--project", s.Project}, args...)
 		}
-		_, err := dispatch(w.c, s.Cmd, args, false)
+		out, err := dispatch(w.c, s.Cmd, args, false)
+		if i := strings.Index(out, onAnswerFailed); i >= 0 {
+			notes.WriteString(out[i:])
+		}
 		var down errDown
 		switch {
 		case err == nil:
@@ -114,6 +129,7 @@ func (w *ws) replay() {
 	}
 	_ = f.Truncate(0)
 	_, _ = f.WriteAt([]byte(out), 0)
+	return notes.String()
 }
 
 func asDown(err error, d *errDown) bool { return errors.As(err, d) }

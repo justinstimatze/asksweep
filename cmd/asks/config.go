@@ -14,9 +14,9 @@ import (
 )
 
 type cfg struct {
-	tafereel, clone, keys, person, agent, root, state, links string
-	groups                                                   []string
-	today                                                    time.Time
+	tafereel, clone, keys, person, agent, root, state, links, onAnswer string
+	groups                                                             []string
+	today                                                              time.Time
 }
 
 func config() cfg {
@@ -40,24 +40,30 @@ func config() cfg {
 		root:     env("ASKS_ROOT", ""),
 		state:    env("ASKS_STATE", filepath.Join(home, ".local/state/asks")),
 		links:    env("ASKS_LINKS", filepath.Join(home, ".config/tafereel/asks/links")),
-		today:    time.Now(),
+		onAnswer: env("ASKS_ON_ANSWER", ""),
+		today:    today(),
 	}
 	for _, g := range strings.Split(env("ASKS_GROUPS", ""), ",") {
 		if g = strings.TrimSpace(g); g != "" {
 			c.groups = append(c.groups, g)
 		}
 	}
-	if d, err := time.ParseInLocation(time.DateOnly, os.Getenv("ASKS_TODAY"), time.Local); err == nil {
-		c.today = d // test-only: the tests fix the date; not a user setting
-	}
-	c.today = time.Date(c.today.Year(), c.today.Month(), c.today.Day(), 0, 0, 0, 0, time.Local)
 	return c
+}
+
+// today is midnight at the start of the current day.
+func today() time.Time {
+	d := time.Now()
+	if t, err := time.ParseInLocation(time.DateOnly, os.Getenv("ASKS_TODAY"), time.Local); err == nil {
+		d = t // test-only: the tests fix the date; not a user setting
+	}
+	return time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.Local)
 }
 
 // configKeys are the settings the config file may hold; the environment
 // overrides each one.
 var configKeys = []string{"ASKS_TAFEREEL", "ASKS_CLONE", "ASKS_KEYS", "ASKS_PERSON", "ASKS_AGENT", "ASKS_ROOT",
-	"ASKS_GROUPS", "ASKS_STATE", "ASKS_LINKS"}
+	"ASKS_GROUPS", "ASKS_STATE", "ASKS_LINKS", "ASKS_ON_ANSWER"}
 
 // configPath is $ASKS_CONFIG, else $XDG_CONFIG_HOME/asks/config, else
 // ~/.config/asks/config.

@@ -44,11 +44,14 @@ func (w *ws) hook(stdin io.Reader) string {
 // an ask filed for every worktree (--worktree all) can block any of them.
 func (w *ws) projectBlock(proj, worktree string, tasks []task) string {
 	var asks, loose []task
+	snoozed := 0
 	for _, t := range tasks {
 		if !t.open() || projectOf(t) != proj {
 			continue
 		}
-		if t.ID[0] == 'a' {
+		if w.snoozed(t) {
+			snoozed++
+		} else if t.ID[0] == 'a' {
 			asks = append(asks, t)
 		} else {
 			loose = append(loose, t)
@@ -97,6 +100,9 @@ func (w *ws) projectBlock(proj, worktree string, tasks []task) string {
 	fmt.Fprintf(&b, "asks for %s: %d open for %s, %d loose ends\n", proj, len(asks), w.c.person, len(loose))
 	for _, t := range shown {
 		fmt.Fprintf(&b, "%s%s · %dd%s · %s\n", shortID(t.ID), worktreeTag(t), w.ageDays(t), w.dueNote(t), clip(oneLine(t.sec("spec")), 200))
+	}
+	if snoozed > 0 {
+		fmt.Fprintf(&b, "snoozed by %s: %d more asks, not to be raised again before their date · asks list --snoozed\n", w.c.person, snoozed)
 	}
 	if n := len(asks) - len(shown); n > 0 {
 		more := "asks list"
@@ -151,7 +157,7 @@ func (w *ws) ageDays(t task) int {
 func (w *ws) personLine(tasks []task) string {
 	n, oldest := 0, 0
 	for _, t := range tasks {
-		if t.open() && t.ID[0] == 'a' && t.openQuestion(w.c.person) != nil {
+		if w.waiting(t) && !w.snoozed(t) {
 			n++
 			oldest = max(oldest, w.ageDays(t))
 		}

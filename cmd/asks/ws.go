@@ -90,7 +90,7 @@ func (t task) held() bool { return slices.Contains(t.Lists["labels"], "hold") }
 
 // overdueHeld is a held ask past its due date, which stays open and is shown first.
 func (w *ws) overdueHeld(t task) bool {
-	return t.held() && t.due() != "" && t.due() < w.c.today.Format(time.DateOnly)
+	return t.held() && !w.snoozed(t) && t.due() != "" && t.due() < w.c.today.Format(time.DateOnly)
 }
 
 // allWorktrees is the worktree label of an item every worktree is shown.
@@ -519,7 +519,8 @@ func (w *ws) answer(id, text string) (string, error) {
 		return "", fmt.Errorf("answered %s but did not close it: %w", shortID(t.ID), err)
 	}
 	return fmt.Sprintf("ok %s answered: %s\n", shortID(t.ID), text) +
-		w.relay(t, fmt.Sprintf("Answered %s, the ask this task waits on (%s): %s", shortID(t.ID), oneLine(t.sec("spec")), text)), nil
+		w.relay(t, fmt.Sprintf("Answered %s, the ask this task waits on (%s): %s", shortID(t.ID), oneLine(t.sec("spec")), text)) +
+		w.onAnswer(t, text), nil
 }
 
 // linkTask records the task an open ask blocks, once: an ask already
@@ -580,12 +581,13 @@ func (w *ws) applyDefault(t task) error {
 	return w.write("close", "sweep", "-task", t.ID, "-outcome", "done-elsewhere", "-text", reason)
 }
 
-func (w *ws) list(proj, worktree string, mine, all, defaulted, full, asJSON bool) (string, error) {
+func (w *ws) list(proj, worktree string, mine, all, defaulted, snoozed, full, asJSON bool) (string, error) {
 	tasks, _, err := w.export()
 	if err != nil {
 		return "", err
 	}
 	var keep []task
+	putOff := 0
 	for _, t := range tasks {
 		switch {
 		case defaulted:
@@ -593,18 +595,17 @@ func (w *ws) list(proj, worktree string, mine, all, defaulted, full, asJSON bool
 				keep = append(keep, t)
 			}
 		case !t.open():
-		case mine && (t.ID[0] != 'a' || t.openQuestion(w.c.person) == nil):
+		case mine && !w.waiting(t):
 		case !mine && !all && projectOf(t) != proj:
 		case worktree != "" && t.worktree() != worktree:
+		case snoozed && !w.snoozed(t):
+		case mine && !snoozed && w.snoozed(t):
+			putOff++
 		default:
 			keep = append(keep, t)
 		}
 	}
-	// A real deadline first, then the oldest.
-	slices.SortStableFunc(keep, func(a, b task) int {
-		da, db := cmp.Or(a.due(), "9999"), cmp.Or(b.due(), "9999")
-		return cmp.Or(heldFirst(w.overdueHeld(a), w.overdueHeld(b)), cmp.Compare(da, db), cmp.Compare(a.filedAt(), b.filedAt()), cmp.Compare(a.ID, b.ID))
-	})
+	w.byUrgency(keep)
 	if asJSON {
 		items := make([]item, 0, len(keep))
 		for _, t := range keep {
@@ -643,9 +644,26 @@ func (w *ws) list(proj, worktree string, mine, all, defaulted, full, asJSON bool
 		b.WriteString("\n")
 	}
 	if b.Len() == 0 {
-		return "nothing open\n", nil
+		b.WriteString("nothing open\n")
+	}
+	if putOff > 0 {
+		fmt.Fprintf(&b, "snoozed: %d more · asks list --mine --snoozed\n", putOff)
 	}
 	return b.String(), nil
+}
+
+// waiting is whether t is an open ask the person has not answered.
+func (w *ws) waiting(t task) bool {
+	return t.open() && t.ID[0] == 'a' && t.openQuestion(w.c.person) != nil
+}
+
+// byUrgency sorts a real deadline first, then the oldest; a held ask past
+// its due date leads.
+func (w *ws) byUrgency(tasks []task) {
+	slices.SortStableFunc(tasks, func(a, b task) int {
+		da, db := cmp.Or(a.due(), "9999"), cmp.Or(b.due(), "9999")
+		return cmp.Or(heldFirst(w.overdueHeld(a), w.overdueHeld(b)), cmp.Compare(da, db), cmp.Compare(a.filedAt(), b.filedAt()), cmp.Compare(a.ID, b.ID))
+	})
 }
 
 func oneLine(s string) string {
@@ -692,12 +710,18 @@ func (w *ws) sweep(local bool) (string, error) {
 			fmt.Fprintf(&b, "check error on %s (%s): %s\n", shortID(t.ID), spec, detail)
 		}
 	}
+	// The checks can take minutes. Read again, so an ask answered or snoozed
+	// meanwhile is not given its default.
+	if tasks, _, err = w.export(); err != nil {
+		return b.String(), err
+	}
 	// An ask past its due date takes the default it was filed with. Asks with
-	// no default stay open.
+	// no default stay open. A snoozed ask keeps the whole of the day it comes
+	// back, so the person sees it before its default applies.
 	defaulted := 0
 	today := w.c.today.Format(time.DateOnly)
 	for _, t := range tasks {
-		if !t.open() || byCheck[t.ID] || t.held() || t.ID[0] != 'a' || strings.TrimSpace(t.sec("default")) == "" || t.due() == "" || t.due() >= today {
+		if !t.open() || byCheck[t.ID] || t.held() || t.ID[0] != 'a' || strings.TrimSpace(t.sec("default")) == "" || t.due() == "" || t.due() >= today || t.snoozeDate() >= today {
 			continue
 		}
 		if err := w.applyDefault(t); err != nil {
@@ -769,6 +793,9 @@ func (w *ws) highest() (int, error) {
 // for re-raising the item, never a reason to close it.
 func (w *ws) dueNote(t task) string {
 	d := t.due()
+	if w.snoozed(t) {
+		return " · snoozed until " + t.snoozeDate()
+	}
 	if d == "" {
 		return ""
 	}

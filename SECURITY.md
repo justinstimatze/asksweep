@@ -16,6 +16,8 @@ killed on timeout: `git` (`git-contains`), `gh pr view` (`pr-merged`), and
 fetched. `linear-state` makes one HTTPS request to the Linear API. `asks` also runs `tafereel` and
 `git` on its own workspace clone, and `gh auth token` when posting an answer to a linked workspace
 over HTTPS; that token goes to the tafereel process in its environment and is never written down.
+After an answer, `asks` runs the command you set in `ASKS_ON_ANSWER`, if any, with no shell; the
+item's text reaches it only as JSON on stdin.
 
 **What they read.** The tafereel workspace clone, the hook event JSON on stdin, the links file,
 and for `linear-state` a token from `LINEAR_API_TOKEN` or `LINEAR_API_KEY` (or, for `asksweep`,
@@ -32,7 +34,8 @@ cache of network-check times in your user cache directory.
 directory with your own permissions and back them up off the machine: tafereel's history is
 signed, and a lost key can only be retired and re-granted.
 
-**What they emit.** The hook prints item text into the agent's context at session start. That
+**What they emit.** `asks watch` strips escape sequences and control characters from item text
+before drawing it; `asks list` and `asks show` print it as it was filed. The hook prints item text into the agent's context at session start. That
 text is whatever was filed, so the workspace is prompt input, owed the trust you give a
 `CLAUDE.md` file. Share one only with people whose items you would let steer your agent. A
 workspace remote holds every item ever filed; keep it private.
