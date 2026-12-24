@@ -62,7 +62,14 @@ func newFixture(t *testing.T) *fixture {
 		os.MkdirAll(filepath.Join(f.root, p), 0o755)
 	}
 	run(t, d, nil, "git", "init", "-q", "--bare", "-b", "main", "remote.git")
-	t.Cleanup(func() { settle(filepath.Join(d, "remote.git")) })
+	t.Cleanup(func() {
+		settle(filepath.Join(d, "remote.git"))
+		// A publish that starts after that quiet half second makes the
+		// removal fail, so remove here, trying again until it holds.
+		for end := time.Now().Add(10 * time.Second); os.RemoveAll(d) != nil && time.Now().Before(end); {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
 	pub := run(t, d, nil, tf, "keygen", "-as", "pat", "-key", filepath.Join(d, "person.key"))
 	os.WriteFile(filepath.Join(d, "roots"), []byte("pat "+strings.SplitN(pub, " ", 2)[1]), 0o600)
 	setup := []string{"ASKS_REMOTE=" + filepath.Join(d, "remote.git"), "ASKS_CLONE=" + f.clone,
