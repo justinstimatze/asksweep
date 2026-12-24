@@ -376,7 +376,7 @@ func TestASecondMachineWithItsOwnAgentSharesTheWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, f.dir, nil, tf, "grant", "-repo", f.clone, "-roots", filepath.Join(f.dir, "roots"), "-as", "pat", "-key", filepath.Join(f.dir, "person.key"),
-		"-agent", "asks-box@pat", "-agent-key", strings.TrimSpace(string(pub)), "-roles", "worker")
+		"-agent", "asks-box@pat", "-agent-key", strings.TrimSpace(string(pub)), "-roles", "worker,gardener")
 	g := *f
 	g.env = []string{"HOME=" + home, "ASKS_CONFIG=" + filepath.Join(home, "config"), "ASKS_STATE=" + filepath.Join(home, "state"), "ASKS_TODAY=2026-12-01"}
 	a := idOf(t, g.must("proj1", "defer", "from the box", "--when", "after x", "--days", "4"))
@@ -389,6 +389,14 @@ func TestASecondMachineWithItsOwnAgentSharesTheWorkspace(t *testing.T) {
 	if l := g.must("proj1", "list"); !strings.Contains(l, "third") || !strings.Contains(l, "from the box") {
 		t.Fatalf("the box does not see both items:\n%s", l)
 	}
+	// Either machine closes what the other filed.
+	g.must("proj1", "done", b, "--note", "closed on the box")
+	// Filings publish in the background, so the box's takes a moment to arrive.
+	for i := 0; i < 40 && !strings.Contains(f.must("proj1", "list"), "from the box"); i++ {
+		f.must("proj1", "doctor") // syncs
+		time.Sleep(250 * time.Millisecond)
+	}
+	f.must("proj1", "done", a, "--note", "closed on the first machine")
 }
 
 func (f *fixture) hook(p string) string {

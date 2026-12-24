@@ -84,7 +84,7 @@ done
 tf() { "$TAFEREEL" "$1" -repo "$ASKS_CLONE" -roots "$ASKS_KEYS/roots" "${@:2}"; }
 say "5/6 grants, signed as $PERSON"
 tf grant -as "$PERSON" -key "$PERSON_KEY" \
-  -agent "asks@$PERSON" -agent-key "$(cat "$ASKS_KEYS/asks.pub")" -roles worker
+  -agent "asks@$PERSON" -agent-key "$(cat "$ASKS_KEYS/asks.pub")" -roles worker,gardener
 tf grant -as "$PERSON" -key "$PERSON_KEY" \
   -agent "sweep@$PERSON" -agent-key "$(cat "$ASKS_KEYS/sweep.pub")" -roles gardener
 
