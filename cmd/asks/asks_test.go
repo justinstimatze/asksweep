@@ -357,6 +357,40 @@ func TestASecondCloneGetsItsOwnNumberAndIsToldItForked(t *testing.T) {
 	g.refused("proj1", "forked", "doctor")
 }
 
+// A second machine joins as its own agent, so neither machine's lane forks and
+// each sees the other's items.
+func TestASecondMachineWithItsOwnAgentSharesTheWorkspace(t *testing.T) {
+	f := newFixture(t)
+	f.must("proj1", "defer", "first", "--when", "after x", "--days", "4")
+	home := filepath.Join(f.dir, "home2")
+	os.MkdirAll(home, 0o755)
+	tf := tafereelBin(t)
+	keys := filepath.Join(home, "keys")
+	join := []string{"HOME=" + home, "ASKS_REMOTE=" + filepath.Join(f.dir, "remote.git"), "ASKS_CLONE=" + filepath.Join(home, "clone"),
+		"ASKS_KEYS=" + keys, "PERSON=pat", "ROOTS_LINE=" + strings.TrimSpace(run(t, f.dir, nil, "cat", "roots")), "TAFEREEL=" + tf,
+		"ASKS_ROOT=" + f.root, "ASKS_CONFIG=" + filepath.Join(home, "config")}
+	script, _ := filepath.Abs(filepath.Join("..", "..", "setup", "join-machine.sh"))
+	run(t, f.dir, join, script, "box")
+	pub, err := os.ReadFile(filepath.Join(keys, "asks-box.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, f.dir, nil, tf, "grant", "-repo", f.clone, "-roots", filepath.Join(f.dir, "roots"), "-as", "pat", "-key", filepath.Join(f.dir, "person.key"),
+		"-agent", "asks-box@pat", "-agent-key", strings.TrimSpace(string(pub)), "-roles", "worker")
+	g := *f
+	g.env = []string{"HOME=" + home, "ASKS_CONFIG=" + filepath.Join(home, "config"), "ASKS_STATE=" + filepath.Join(home, "state"), "ASKS_TODAY=2026-12-01"}
+	a := idOf(t, g.must("proj1", "defer", "from the box", "--when", "after x", "--days", "4"))
+	b := idOf(t, f.must("proj1", "defer", "third", "--when", "after x", "--days", "4"))
+	if a == b {
+		t.Fatalf("both machines filed %s", a)
+	}
+	f.must("proj1", "doctor")
+	g.must("proj1", "doctor")
+	if l := g.must("proj1", "list"); !strings.Contains(l, "third") || !strings.Contains(l, "from the box") {
+		t.Fatalf("the box does not see both items:\n%s", l)
+	}
+}
+
 func (f *fixture) hook(p string) string {
 	c := exec.Command(asksBin, "hook")
 	c.Env = append(os.Environ(), f.env...)

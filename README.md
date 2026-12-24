@@ -211,6 +211,7 @@ ASKS_GROUPS=work
 | `ASKS_KEYS`     | `~/.config/tafereel/asks`            | agent keys and the roots file                                  |
 | `ASKS_STATE`    | `~/.local/state/asks`                | write spool, locks, last-sweep time                            |
 | `ASKS_ROOT`     | unset                                | name projects by directory under this root (see above)         |
+| `ASKS_AGENT`    | `asks`                               | this machine's writer; a second machine needs its own (`setup/join-machine.sh`) |
 | `ASKS_GROUPS`   | unset                                | comma-separated directories under the root that hold projects  |
 | `ASKS_LINKS`    | `~/.config/tafereel/asks/links`      | other tafereel workspaces `--task` can post answers to         |
 
