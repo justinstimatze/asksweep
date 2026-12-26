@@ -130,14 +130,14 @@ NEEDS YOU  12 open, 2 overdue · read 14:02
  late  2320 · Keep finished queue rows
  today 2301 lantern: Beta notes and the audio fault
  01-05 2307 orchard: Which irrigation plan for the south fie…
-+8 more ↑0 ↓8 · enter review · a answer · s snooze · ? keys
++8 more ↑0 ↓8 · enter review · a answer · / find · ? keys
 ```
 
 Overdue asks and those due today come first. After that, asks of one project follow each other
 (only the first names it), and related ones are neighbours.
 
-Enter opens the review at the selected ask: one ask at a time, whole. A number answers it and opens
-the next one.
+Enter opens the review at the selected ask: one ask at a time, whole. The recommended choice is
+marked: Enter takes it and opens the next ask, ↑ ↓ mark another, and a number takes that one directly.
 
 ```
 1/12 harbor A-2314 · late 12-20 · asked 12-17
@@ -151,29 +151,34 @@ Undo: a day's work to move later
 2 Postgres
   no blocking; one more service to run and update
 Recommended: one box and one import a night
-1-2 choose · a words · m ask more · s snooze · ? keys
+↑↓ enter or 1-2 choose · a words · ← → asks · ? keys
 ```
 
-| key              | what it does                                                                    |
-| ---------------- | ------------------------------------------------------------------------------- |
-| Enter            | from the list: review from the selected ask                                     |
-| `1` to `5`       | in the review: choose, and go on to the next ask                                |
-| `a`              | answer in your own words; in the review, `1 but after Friday` adds to choice 1  |
-| `m`              | ask for more: your question goes to whoever asked, and the ask waits for them   |
-| `s`              | snooze it: `2027-01-15`, `jan 15`, `3w`, or Enter alone for tomorrow            |
-| `u`              | undo the last thing not saved yet, then the one before it                       |
-| right, left      | in the review: skip, go back                                                    |
-| up, down, space  | select an ask; in the review, scroll                                            |
-| `2314 yes`       | from the list: answer A-2314; an id alone opens it                              |
-| `r`              | read again now                                                                  |
-| Esc, `q`         | back to the list; `q` in the list quits, once your answers are saved            |
-| `?`              | every key                                                                       |
+| key                         | what it does                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------ |
+| Enter                       | open the selected ask; in the review, take the marked choice                   |
+| `1` to `5`                  | in the review: take that choice, and go on to the next ask                     |
+| up, down, `j`, `k`          | move in the list; in the review, mark a choice                                 |
+| right, left, `l`, `h`, Tab  | in the review: the next ask, the one before                                    |
+| space, PgUp, PgDn, `g`, `G` | scroll, and go to either end                                                   |
+| `/`                         | narrow the list to asks with these words; Esc shows all again                  |
+| `a`                         | answer in your own words; in the review, `1 but after Friday` adds to choice 1 |
+| `m`                         | ask for more: your question goes to whoever asked, and the ask waits for them  |
+| `s`                         | snooze it: `2027-01-15`, `jan 15`, `3w`, or Enter alone for tomorrow           |
+| `u`                         | undo the last thing not saved yet, then the one before it                      |
+| `2314 yes`                  | from the list: answer A-2314; an id alone opens it                             |
+| `r`                         | read again now                                                                 |
+| Esc, `q`                    | back to the list; `q` in the list quits, once your answers are saved           |
+| `?`                         | every key                                                                      |
 
-What you decide in the review is saved two minutes later, or when you quit or the pane is closed;
-until then `u` takes it back. An ask filed with `--hold` also shows your answer and waits for Enter,
-and its choices count only once all of its text has been on the screen. For other asks a choice
-counts once what it does has been on the screen. Pasted text and a key held down choose nothing. An
-answer typed from the list is saved after a second Enter, on a screen that names the ask.
+Asks you answered stay at the end of the list as `done`, with your answer. Open one, or press `←` in the
+review, to change it, saved or not; `asks change <id> "<answer>"` does the same, and the asker is told
+both answers.
+
+What you decide is saved two minutes later, or when you quit or the pane is closed; until then `u`
+takes it back. A choice counts once what it does has been on the screen. On an ask filed with
+`--hold`, and on one with no recommendation, nothing is marked at first, so Enter alone can't answer
+it. Keys count however fast you press them; pasted text and a key held down don't.
 
 An ask filed without options shows its whole question. It offers yes and no only when it is plainly
 a yes/no question, and its default, if it has one, as a choice.
@@ -223,7 +228,8 @@ default applies the day after. Its check still runs, and closes it if it passes.
 
 Set `ASKS_ON_ANSWER` to a command, and it runs after every answer you give, from `asks watch` or
 `asks answer`, with the ask as JSON on stdin. It gets the fields `asks show --json` prints, among
-them `id`, `project`, `worktree`, `raised_by`, `text` (the question) and `answer`. The value is a
+them `id`, `project`, `worktree`, `raised_by`, `text` (the question) and `answer`, and `answer_was`
+when you changed an answer given before. The value is a
 program and its arguments, split at spaces and run with no shell; `~/` is expanded in the config
 file only, at the start of the value. It has five seconds, and then it is stopped. If it fails you
 are told, and the answer stays saved. It does not run for a default the sweep applies.

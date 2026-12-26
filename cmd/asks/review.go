@@ -9,20 +9,114 @@ import (
 )
 
 const (
-	// undoFor is how long an answer given in the review waits before it is
-	// saved: a mistake is often noticed only a question or two later.
+	// undoFor is how long an answer waits before it is saved: a mistake is
+	// often noticed only a question or two later.
 	undoFor = 2 * time.Minute
-	// readFor is how long a question must have been open before a key
-	// chooses, and stillFor how long a key must have been up before it
-	// chooses again: a held key starts repeating after half a second.
-	readFor  = 400 * time.Millisecond
-	stillFor = time.Second
+	// repeatFor is the gap under which the same key again is the keyboard
+	// repeating it, not a finger: repeats come every 25 to 50 ms, and nobody
+	// taps that fast.
+	repeatFor = 70 * time.Millisecond
 )
 
 // unsent is an answer, a snooze or a question back that is not saved yet.
 type unsent struct {
 	action
 	at time.Time // when it is saved
+}
+
+// past is an ask answered or snoozed here. do and text are what is saved,
+// "" while its first answer waits in unsent.
+type past struct {
+	entry
+	do, text string
+}
+
+// pastMax is how many of them the list keeps.
+const pastMax = 20
+
+func (s *screen) pastAt(id string) int {
+	return slices.IndexFunc(s.past, func(p past) bool { return p.id == id })
+}
+
+// remember keeps e in the list after it is decided, as its latest.
+func (s *screen) remember(e entry) {
+	p := past{entry: e}
+	if i := s.pastAt(e.id); i >= 0 {
+		p = s.past[i]
+		s.past = slices.Delete(s.past, i, i+1)
+	}
+	s.past = append(s.past, p)
+	for i := 0; len(s.past) > pastMax && i < len(s.past); {
+		if id := s.past[i].id; s.pending(id) >= 0 || s.saving == id {
+			i++
+			continue
+		}
+		s.past = slices.Delete(s.past, i, i+1)
+	}
+}
+
+// forget drops an ask nothing is saved for, after an undo or a failed save.
+func (s *screen) forget(id string) {
+	s.past = slices.DeleteFunc(s.past, func(p past) bool { return p.id == id && p.do == "" })
+}
+
+// settled is the saved answer that closed the ask, "" when there is none.
+func (s *screen) settled(id string) string {
+	if i := s.pastAt(id); i >= 0 && s.past[i].do == "answer" {
+		return s.past[i].text
+	}
+	return ""
+}
+
+// answered is the person's answer to the ask, saved or not.
+func (s *screen) answered(id string) string {
+	if i := s.pending(id); i >= 0 {
+		if do := s.unsent[i].do; do != "answer" && do != "change" {
+			return ""
+		}
+		return s.unsent[i].text
+	}
+	return s.settled(id)
+}
+
+// decision is what was decided about a past ask, in a few words.
+func (s *screen) decision(id string) string {
+	do, text := "", ""
+	if i := s.pending(id); i >= 0 {
+		do, text = s.unsent[i].do, s.unsent[i].text
+	} else if i := s.pastAt(id); i >= 0 {
+		do, text = s.past[i].do, s.past[i].text
+	}
+	if do == "snooze" {
+		return "until " + text
+	}
+	return text
+}
+
+// lookup is an ask that can be answered: an open one, or one answered here.
+func (s *screen) lookup(id string) (entry, bool) {
+	if e, ok := s.snap.open[id]; ok {
+		return e, true
+	}
+	if i := s.pastAt(id); i >= 0 {
+		return s.past[i].entry, true
+	}
+	return entry{}, false
+}
+
+func (e entry) isChoice(text string) bool {
+	return slices.ContainsFunc(e.opts, func(o option) bool { return o.answer() == text })
+}
+
+// sayPast says what was decided about the ask on screen.
+func (s *screen) sayPast() {
+	i, was := s.pending(s.target.id), s.decision(s.target.id)
+	switch {
+	case i >= 0:
+		s.say("your answer, not saved yet: "+was+" · choose again or a changes it, u takes it back", false)
+	case was != "":
+		s.say("your answer, saved: "+was+" · choose again or a changes it", false)
+	}
 }
 
 func (e entry) title() string { return headlineOf(e.headline, e.text) }
@@ -39,8 +133,13 @@ func (o option) answer() string {
 // the person while they go through it.
 func (s *screen) review(e entry) {
 	s.run, s.did = nil, map[string]string{}
+	for _, p := range s.past { // ← reaches them
+		if p.matches(s.filter) {
+			s.run = append(s.run, p.id)
+		}
+	}
 	for _, o := range s.items {
-		if o.clarify == "" || o.id == e.id {
+		if (o.clarify == "" || o.id == e.id) && !slices.Contains(s.run, o.id) {
 			s.run = append(s.run, o.id)
 		}
 	}
@@ -51,10 +150,18 @@ func (s *screen) review(e entry) {
 }
 
 func (s *screen) show(e entry) {
-	s.mode, s.target, s.scroll, s.seen, s.whole, s.opened, s.msg, s.msgBad = inReview, e, 0, nil, false, s.now, "", false
-	if i := s.pending(e.id); i >= 0 {
-		s.say("your answer, not saved yet: "+s.unsent[i].text+" (u undoes it)", false)
+	s.mode, s.target, s.scroll, s.seen, s.whole, s.msg, s.msgBad = inReview, e, 0, nil, false, "", false
+	// Enter takes the recommendation. With none, or on a held ask, a choice
+	// has to be moved to first.
+	s.cur, s.follow = -1, false
+	if none, _ := noAdvice(e.advice); len(e.opts) > 0 && e.advice != "" && !none && !e.hold {
+		s.cur = 0
 	}
+	if now := s.answered(e.id); now != "" { // mark what was answered
+		s.cur = slices.IndexFunc(e.opts, func(o option) bool { return o.answer() == now })
+		s.follow = s.cur >= 0
+	}
+	s.sayPast()
 }
 
 func (s *screen) pending(id string) int {
@@ -63,20 +170,20 @@ func (s *screen) pending(id string) int {
 
 func (s *screen) toList() {
 	s.mode = inList
-	if i := slices.IndexFunc(s.items, func(e entry) bool { return e.id == s.target.id }); i >= 0 {
+	if i := slices.IndexFunc(s.rows(), func(e entry) bool { return e.id == s.target.id }); i >= 0 {
 		s.sel = i
 	}
 }
 
 // step goes to the next ask of the run still to decide, or with d -1 to the
-// one before, one with an unsaved answer included. After the last it goes
+// one before, one answered here included. After the last it goes
 // back to the list and says how it went.
 func (s *screen) step(d int) {
 	for i := slices.Index(s.run, s.target.id) + d; i >= 0 && i < len(s.run); i += d {
 		id := s.run[i]
-		e, ok := s.snap.open[id]
+		e, ok := s.lookup(id)
 		todo := e.clarify == "" && s.queued[id] == "" && slices.ContainsFunc(s.items, func(e entry) bool { return e.id == id })
-		if ok && (todo || d < 0 && s.pending(id) >= 0) {
+		if ok && (todo || d < 0 && s.pastAt(id) >= 0) {
 			s.show(e)
 			return
 		}
@@ -110,14 +217,21 @@ func (s *screen) step(d int) {
 	s.say(msg, false)
 }
 
-// send queues what was decided about the target. From the review it can be
-// undone for undoFor, and the next ask opens.
+// send queues what was decided about the target. It can be undone for
+// undoFor. From the review, the next ask opens.
 func (s *screen) send(do, text string) {
-	u := unsent{action{do: do, id: s.target.id, text: text}, s.now}
-	if s.back == inReview {
-		u.at = s.now.Add(undoFor)
+	was := s.settled(s.target.id)
+	if was != "" && do == "answer" {
+		do = "change"
 	}
-	s.unsent = append(slices.DeleteFunc(s.unsent, func(o unsent) bool { return o.id == u.id }), u)
+	u := unsent{action{do: do, id: s.target.id, text: text}, s.now.Add(undoFor)}
+	s.unsent = slices.DeleteFunc(s.unsent, func(o unsent) bool { return o.id == u.id })
+	if was == "" || was != text { // the saved answer again changes nothing
+		s.unsent = append(s.unsent, u)
+	}
+	if do != "clarify" {
+		s.remember(s.target)
+	}
 	delete(s.drafts, u.id)
 	s.relist()
 	s.input, s.scroll, s.msg, s.msgBad = nil, 0, "", false
@@ -146,8 +260,8 @@ func (s *screen) undo() {
 	switch {
 	case s.again:
 		return
-	case n == 0 && s.sent != "":
-		s.say("nothing to undo: "+s.sent+" is saved already", false)
+	case n == 0 && len(s.past) > 0:
+		s.say(s.past[len(s.past)-1].id+" is saved already: open it to change the answer", false)
 		return
 	case n == 0:
 		s.say("nothing to undo", false)
@@ -155,8 +269,9 @@ func (s *screen) undo() {
 	}
 	u := s.unsent[n-1]
 	s.unsent = s.unsent[:n-1]
-	e := s.snap.open[u.id]
-	if u.do == "answer" && !slices.ContainsFunc(e.opts, func(o option) bool { return o.answer() == u.text }) {
+	e, _ := s.lookup(u.id)
+	s.forget(u.id)
+	if (u.do == "answer" || u.do == "change") && !e.isChoice(u.text) {
 		s.drafts[u.id] = u.text
 	}
 	s.relist()
@@ -165,6 +280,10 @@ func (s *screen) undo() {
 		s.show(e)
 	} else {
 		s.review(e)
+	}
+	if was := s.settled(u.id); was != "" {
+		s.say("taken back, your answer stays: "+was, false)
+		return
 	}
 	s.say("taken back, nothing was saved", false)
 }
@@ -176,10 +295,23 @@ func (s *screen) reviewKey(k key) action {
 	switch {
 	case k.name == "esc" || k.name == "backspace" || k.r == 'q':
 		s.toList()
-	case k.name == "right":
+	case k.name == "right" || k.name == "tab" || k.r == 'l' || k.r == 'n':
 		s.step(1)
-	case k.name == "left":
+	case k.name == "left" || k.name == "shift-tab" || k.r == 'h' || k.r == 'p':
 		s.step(-1)
+	case k.name == "down" || k.r == 'j':
+		s.move(1)
+	case k.name == "up" || k.r == 'k':
+		s.move(-1)
+	case k.name == "enter":
+		switch {
+		case s.cur >= 0:
+			s.choose(s.cur)
+		case len(s.target.opts) == 0:
+			s.prompt(inAnswer, s.target)
+		default:
+			s.say("↑ ↓ to a choice first, or press its number", false)
+		}
 	case k.r == 'a':
 		s.prompt(inAnswer, s.target)
 	case k.r == 's':
@@ -198,12 +330,22 @@ func (s *screen) reviewKey(k key) action {
 	return action{}
 }
 
-// tooSoon is whether a key that chooses came from a finger still on it, or
-// from before the question could have been read.
-func (s *screen) tooSoon() bool { return s.again || s.now.Sub(s.opened) < readFor }
+// move goes to the next choice, or the one before. Past the last one, and
+// where there are none, it scrolls.
+func (s *screen) move(d int) {
+	switch to := s.cur + d; {
+	case to >= len(s.target.opts) || to < 0 && s.cur >= 0 || len(s.target.opts) == 0:
+		s.scroll = max(0, min(s.scroll+d, s.pages))
+	default:
+		if s.cur < 0 && d < 0 {
+			to = len(s.target.opts) - 1
+		}
+		s.cur, s.follow = to, true
+	}
+}
 
-// choose answers with choice i, once what it does has been on the screen,
-// and for a held ask everything there is to read. Until then it shows that.
+// choose answers with choice i, once what it does has been on the screen.
+// Until then it shows that.
 func (s *screen) choose(i int) {
 	e := s.target
 	if i < 0 || i >= len(e.opts) {
@@ -214,21 +356,15 @@ func (s *screen) choose(i int) {
 		}
 		return
 	}
-	if s.tooSoon() {
-		s.say(fmt.Sprintf("too fast, nothing chosen: press %d again", i+1), false)
+	if s.again { // the keyboard repeating the key that answered the last one
 		return
 	}
 	if from := s.unread(i); from >= 0 {
-		s.scroll = from
-		s.say(fmt.Sprintf("read on, then press %d", i+1), false)
+		s.cur, s.scroll = i, from
+		s.say(fmt.Sprintf("this is what it does: Enter or %d again chooses it", i+1), false)
 		return
 	}
 	s.back = inReview
-	if e.hold {
-		s.confirm(e, e.opts[i].answer())
-		s.picked = true
-		return
-	}
 	s.send("answer", e.opts[i].answer())
 }
 
@@ -240,7 +376,6 @@ func (s *screen) unread(i int) int {
 	switch {
 	case s.whole:
 		return -1
-	case s.target.hold:
 	case o.Effect == "" && width(o.Label) <= 12: // the row above the keys shows it whole
 		return -1
 	case i < len(s.spans):
@@ -319,7 +454,11 @@ func (s *screen) doc(gaps bool) (ls []line, spans [][2]int) {
 				label += " (default)"
 			}
 		}
-		add("", label, bold)
+		style := bold
+		if i == s.cur && s.mode == inReview {
+			style += ";7"
+		}
+		add("", label, style)
 		if o.Effect != "" {
 			add("  ", o.Effect, plain)
 		}
@@ -394,6 +533,10 @@ func (s *screen) renderReview() []line {
 		foot = append([]line{{s.labels(), bold}}, foot...)
 		room--
 	}
+	if s.follow && s.cur < len(spans) {
+		s.scroll = max(min(s.scroll, spans[s.cur][0]), min(spans[s.cur][0], spans[s.cur][1]-room))
+	}
+	s.follow = false
 	from, to := s.view(len(ls), room)
 	s.spans = spans
 	if s.pages == 0 {
@@ -434,11 +577,11 @@ func (s *screen) reviewKeys(more int) string {
 	switch n := len(s.target.opts); n {
 	case 0:
 	case 1:
-		keys = append(keys, "1 choose")
+		keys = append(keys, "enter or 1 choose")
 	default:
-		keys = append(keys, fmt.Sprintf("1-%d choose", n))
+		keys = append(keys, fmt.Sprintf("↑↓ enter or 1-%d choose", n))
 	}
-	keys = append(keys, "a words", "m ask more", "s snooze", "→ skip", "← back", "esc list")
+	keys = append(keys, "a words", "← → asks", "m ask more", "s snooze", "esc list")
 	return fitKeys(keys, s.w)
 }
 
@@ -454,10 +597,12 @@ func fitKeys(keys []string, w int) string {
 	return out + "? keys"
 }
 
-const helpText = `list: enter review from here · a answer · 2314 yes answers A-2314 · r read again · q quit
-review: 1-5 choose and go on · → skip · ← back · space ↑ ↓ read on · esc list
+const helpText = `↑ ↓ j k move · enter opens an ask, then takes the marked choice · 1-5 choose
+← → h l tab: the ask before or after · esc back · space, pgup, pgdn scroll · g G ends
+/ finds asks by project, id or word · 2314 yes answers A-2314 · r read again · q quit
 a own words; "1 but after Friday" adds to choice 1
 m ask for more: it goes to whoever asked, and the ask waits for them
 s snooze: 3w, jan 15, or enter alone for tomorrow
-u undo the last, for two minutes after each
-HELD asks can't be undone, spend money or touch security: enter confirms`
+u undo the last, then the one before; each is saved after two minutes
+done asks stay at the end of the list: open one, or press ←, to change its answer
+HELD asks can't be undone, spend money or touch security: nothing is marked at first`

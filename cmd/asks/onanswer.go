@@ -21,7 +21,7 @@ const onAnswerLimit = 5 * time.Second
 // what went wrong.
 func (w *ws) onAnswer(t task, text string) string {
 	return w.tell(w.c.onAnswer, onAnswerFailed, t, func(it *item) {
-		it.Answer, it.Status, it.PastDue, it.Snoozed = text, "closed", false, ""
+		it.Answer, it.Was, it.Status, it.PastDue, it.Snoozed = text, w.was, "closed", false, ""
 	})
 }
 

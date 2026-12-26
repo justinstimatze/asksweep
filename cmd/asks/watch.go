@@ -350,9 +350,9 @@ func (w *ws) watchLoop(in, out *os.File) (string, error) {
 			default:
 				start(a)
 			}
-			// The key that saves or chooses must come after the confirmation
-			// or the question is drawn, not from keys already typed ahead.
-			if s.mode == inConfirm && was != inConfirm || s.mode == inReview && (was != inReview || s.target.id != on) {
+			// A key that chooses must come after the question is drawn, not
+			// from keys that arrived together with the one that opened it.
+			if s.mode == inReview && (was != inReview || s.target.id != on) {
 				break
 			}
 		}
@@ -381,7 +381,7 @@ type decoder struct {
 }
 
 var escKeys = map[string]string{"[A": "up", "OA": "up", "[B": "down", "OB": "down", "[5~": "pgup", "[6~": "pgdn",
-	"[C": "right", "OC": "right", "[D": "left", "OD": "left", "[H": "home", "OH": "home", "[1~": "home", "[F": "end", "OF": "end", "[4~": "end"}
+	"[C": "right", "OC": "right", "[D": "left", "OD": "left", "[H": "home", "OH": "home", "[1~": "home", "[F": "end", "OF": "end", "[4~": "end", "[Z": "shift-tab"}
 
 func (d *decoder) feed(b []byte) []key {
 	b = append(d.rest, b...)
@@ -420,8 +420,16 @@ func (d *decoder) feed(b []byte) []key {
 			name = "enter"
 		case 0x7f, 0x08:
 			name = "backspace"
+		case '\t':
+			name = "tab"
+		case 0x02:
+			name = "ctrl-b"
 		case 0x03:
 			name = "ctrl-c"
+		case 0x04:
+			name = "ctrl-d"
+		case 0x06:
+			name = "ctrl-f"
 		case 0x15:
 			name = "ctrl-u"
 		case 0x17:

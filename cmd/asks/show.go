@@ -41,6 +41,7 @@ type item struct {
 	Check    string    `json:"check,omitempty"`
 	Task     string    `json:"task,omitempty"`
 	Answer   string    `json:"answer,omitempty"`
+	Was      string    `json:"answer_was,omitempty"` // to ASKS_ON_ANSWER only: the answer this one replaces
 	Closed   *comment  `json:"closed,omitempty"`
 	Comments []comment `json:"comments,omitempty"`
 }

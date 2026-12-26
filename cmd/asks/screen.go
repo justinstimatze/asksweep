@@ -40,9 +40,9 @@ const (
 	inLine         // typing an id and an answer under the list
 	inReview       // one ask whole, to answer and go on to the next
 	inAnswer       // typing an answer to target
-	inConfirm      // target and the answer are shown; Enter saves
 	inSnooze       // typing the date target is put off until
 	inClarify      // typing what the person needs to know about target
+	inFilter       // typing what the list is narrowed to
 	inHelp         // every key
 )
 
@@ -56,29 +56,29 @@ type screen struct {
 
 	snap    snapshot
 	readErr string
-	items   []entry // snap.list without what is answered here and not saved yet
-	sel     int     // index in items; it follows the selected id across reads
+	items   []entry // snap.list without what is answered here and not saved yet, and only what matches filter
+	filter  string
+	sel     int // index in items; it follows the selected id across reads
 	top     int
 
 	run    []string          // the asks being gone through, by id
 	did    map[string]string // what was done to them, by id
 	unsent []unsent          // decided and not saved yet, oldest first
-	sent   string            // the last one saved
-	opened time.Time         // when the question or confirmation on screen opened
+	past   []past            // answered or snoozed here, oldest first, still open to change
 	last   key               // the last key, when it came, and whether this one repeats it
 	lastAt time.Time
 	again  bool
 	seen   []bool // which lines of the ask on screen were drawn
 	whole  bool   // all of them at once
 	spans  [][2]int
-	picked bool // the answer to confirm is a choice, not typed
+	cur    int  // the marked choice, -1 when none is
+	follow bool // the next render scrolls to it
 
-	// target is the ask the review, a prompt or the confirmation is about.
+	// target is the ask the review or a prompt is about.
 	// It is copied when that view opens and never looked up again by
 	// position, so a read that reorders the list cannot change it.
 	target entry
 	input  []rune
-	answer string
 	scroll int
 	pages  int // how far the last render could scroll
 
@@ -95,7 +95,7 @@ func newScreen(w, h int) *screen {
 
 // action is what a key asks the caller to do.
 type action struct {
-	do       string // "", quit, refresh, answer, snooze or clarify
+	do       string // "", quit, refresh, answer, change, snooze or clarify
 	id, text string
 }
 
@@ -128,18 +128,27 @@ func (s *screen) update(n snapshot) {
 			delete(s.queued, id)
 		}
 	}
-	if s.mode != inList && s.mode != inLine {
-		if _, open := n.open[s.target.id]; !open {
+	if s.mode != inList && s.mode != inLine && s.mode != inFilter {
+		if _, open := n.open[s.target.id]; !open && s.settled(s.target.id) == "" {
 			s.say(s.target.id+" was closed elsewhere", true)
 		}
 	}
 	s.unsent = slices.DeleteFunc(s.unsent, func(u unsent) bool {
 		_, open := n.open[u.id]
+		open = open || s.settled(u.id) != "" // closed by the answer this one changes
 		if !open {
 			s.say(u.id+" was closed elsewhere, and your "+u.do+" was not used: "+u.text, true)
 			delete(s.did, u.id)
 		}
 		return !open
+	})
+	// A saved answer whose ask is open again was reopened by someone, and a
+	// snooze that ended is back in the list.
+	s.past = slices.DeleteFunc(s.past, func(p past) bool {
+		_, open := n.open[p.id]
+		back := slices.ContainsFunc(n.list, func(e entry) bool { return e.id == p.id })
+		busy := s.pending(p.id) >= 0 || s.saving == p.id
+		return !busy && (p.do == "answer" && open || p.do == "snooze" && (back || !open) || p.do == "")
 	})
 	s.relist()
 	for _, e := range s.items {
@@ -155,17 +164,39 @@ func (s *screen) update(n snapshot) {
 // relist takes what is decided here out of the list.
 func (s *screen) relist() {
 	id := ""
-	if s.sel < len(s.items) {
-		id = s.items[s.sel].id
+	if rows := s.rows(); s.sel < len(rows) {
+		id = rows[s.sel].id
 	}
-	s.items = slices.DeleteFunc(slices.Clone(s.snap.list), func(e entry) bool { return e.id == s.saving || s.pending(e.id) >= 0 })
-	if i := slices.IndexFunc(s.items, func(e entry) bool { return e.id == id }); i >= 0 {
+	s.items = slices.DeleteFunc(slices.Clone(s.snap.list), func(e entry) bool {
+		return e.id == s.saving || s.pending(e.id) >= 0 || !e.matches(s.filter)
+	})
+	// An ask just answered is among the past ones; the selection stays where
+	// it was, on the next one to decide.
+	if i := slices.IndexFunc(s.rows(), func(e entry) bool { return e.id == id }); i >= 0 && (i < len(s.items) || s.sel >= len(s.items)) {
 		s.sel = i
 	}
 	s.clamp()
 }
 
-func (s *screen) clamp() { s.sel = max(0, min(s.sel, len(s.items)-1)) }
+// rows is what the list shows: what is to decide, then what was answered or
+// snoozed here, the latest first.
+func (s *screen) rows() []entry {
+	rows := slices.Clone(s.items)
+	for _, p := range slices.Backward(s.past) {
+		if p.matches(s.filter) {
+			rows = append(rows, p.entry)
+		}
+	}
+	return rows
+}
+
+// matches is whether every word of filter is in the ask's id, project or text.
+func (e entry) matches(filter string) bool {
+	all := strings.ToLower(e.id + " " + e.project + " " + e.headline + " " + e.text)
+	return !slices.ContainsFunc(strings.Fields(strings.ToLower(filter)), func(w string) bool { return !strings.Contains(all, w) })
+}
+
+func (s *screen) clamp() { s.sel = max(0, min(s.sel, len(s.rows())-1)) }
 
 // saved takes the outcome of a write. A settled ask leaves the list at once,
 // before the next read; one whose answer went to the spool stays, marked.
@@ -174,8 +205,9 @@ func (s *screen) saved(a action, out string, err error) {
 	defer s.relist()
 	if err != nil {
 		delete(s.did, a.id)
+		s.forget(a.id)
 		switch a.do {
-		case "answer":
+		case "answer", "change":
 			s.drafts[a.id] = a.text
 			s.say(a.id+" NOT saved: "+err.Error()+" (a brings your words back)", true)
 		case "clarify":
@@ -189,7 +221,6 @@ func (s *screen) saved(a action, out string, err error) {
 		}
 		return
 	}
-	s.sent = a.id
 	delete(s.drafts, a.id)
 	spooled := strings.Contains(out, "spooled: ")
 	bad := strings.Contains(out, onAnswerFailed) || strings.Contains(out, onClarifyFailed) || strings.Contains(out, "\nnot posted to ")
@@ -199,15 +230,21 @@ func (s *screen) saved(a action, out string, err error) {
 	}
 	if spooled {
 		s.queued[a.id] = cleanLine(a.text)
+		s.past = slices.DeleteFunc(s.past, func(p past) bool { return p.id == a.id })
 		return
 	}
+	if i := s.pastAt(a.id); i >= 0 {
+		s.past[i].do, s.past[i].text = a.do, a.text
+		if a.do == "change" {
+			s.past[i].do = "answer"
+		}
+	}
 	s.snap.list = slices.DeleteFunc(slices.Clone(s.snap.list), func(e entry) bool { return e.id == a.id })
-	if a.do == "answer" {
+	if a.do == "answer" || a.do == "change" {
 		delete(s.snap.open, a.id)
 	}
-	if s.mode == inReview && s.target.id == a.id {
-		s.relist()
-		s.step(1)
+	if s.mode == inReview && s.target.id == a.id { // opened again to be looked at or changed
+		s.sayPast()
 	}
 }
 
@@ -220,7 +257,7 @@ var lineRe = regexp.MustCompile(`^\s*(?:[aA]-?)?([0-9]+)(?:\s*:\s*|\s+|$)(.*)$`)
 var dashRe = regexp.MustCompile(`^-([0-9]+)(?:\s*:\s*|\s+)(.*\S)`)
 
 func (s *screen) key(k key) action {
-	s.again = k == s.last && s.now.Sub(s.lastAt) < stillFor
+	s.again = k == s.last && s.now.Sub(s.lastAt) < repeatFor
 	s.last, s.lastAt = k, s.now
 	if a := s.press(k); a.do != "" {
 		return a
@@ -255,44 +292,37 @@ func (s *screen) press(k key) action {
 	case inHelp:
 		s.mode = s.back
 		return action{}
-	case inConfirm:
-		switch {
-		case k.name == "enter" && s.back == inReview && s.tooSoon():
-			s.say("too fast, nothing saved: press Enter again", false)
-		case k.name == "enter":
-			s.send("answer", s.answer)
-		case k.name == "esc" && s.picked:
-			s.mode, s.scroll, s.msg = inReview, 0, ""
-		case k.name == "esc" || k.r == 'a' && !k.pasted:
-			s.mode, s.input, s.scroll, s.msg = inAnswer, []rune(s.answer), 0, ""
-		default:
-			s.scrollKey(k)
-		}
+	case inFilter:
+		s.filterKey(k)
 		return action{}
 	}
 	return s.promptKey(k)
 }
 
 func (s *screen) listKey(k key) action {
-	n := len(s.items)
+	rows := s.rows()
+	n := len(rows)
 	page := max(1, s.h-3)
 	switch k.name {
 	case "up":
 		s.sel--
 	case "down":
 		s.sel++
-	case "pgup":
+	case "pgup", "ctrl-u", "ctrl-b":
 		s.sel -= page
-	case "pgdn":
+	case "pgdn", "ctrl-d", "ctrl-f":
 		s.sel += page
 	case "home":
 		s.sel = 0
 	case "end":
 		s.sel = n - 1
-	case "enter":
-		if n > 0 {
-			s.review(s.items[s.sel])
+	case "enter", "right":
+		if n > 0 && !s.again {
+			s.review(rows[s.sel])
 		}
+	case "esc":
+		s.filter = ""
+		s.relist()
 	case "rune":
 		if k.pasted {
 			s.mode, s.input = inLine, []rune{k.r}
@@ -307,16 +337,22 @@ func (s *screen) listKey(k key) action {
 			s.sel--
 		case k.r == 'j':
 			s.sel++
+		case k.r == ' ':
+			s.sel += page
+		case k.r == 'l' && n > 0:
+			s.review(rows[s.sel])
+		case k.r == '/':
+			s.mode, s.input = inFilter, []rune(s.filter)
 		case k.r == 'g':
 			s.sel = 0
 		case k.r == 'G':
 			s.sel = n - 1
 		case k.r == 'a' && n > 0:
-			s.prompt(inAnswer, s.items[s.sel])
+			s.prompt(inAnswer, rows[s.sel])
 		case k.r == 's' && n > 0:
-			s.prompt(inSnooze, s.items[s.sel])
+			s.prompt(inSnooze, rows[s.sel])
 		case k.r == 'm' && n > 0:
-			s.prompt(inClarify, s.items[s.sel])
+			s.prompt(inClarify, rows[s.sel])
 		case k.r == 'u':
 			s.undo()
 		case k.r == '?':
@@ -329,7 +365,35 @@ func (s *screen) listKey(k key) action {
 	return action{}
 }
 
+// filterKey narrows the list as it is typed. Enter keeps it, Esc drops it.
+func (s *screen) filterKey(k key) {
+	switch k.name {
+	case "up":
+		s.sel--
+	case "down":
+		s.sel++
+	case "enter":
+		s.mode, s.input = inList, nil
+		return
+	case "esc":
+		s.mode, s.input = inList, nil
+		s.filter = ""
+	default:
+		if k.name == "backspace" && len(s.input) == 0 {
+			s.mode = inList
+			return
+		}
+		s.edit(k)
+		s.filter = string(s.input)
+	}
+	s.relist()
+}
+
 func (s *screen) prompt(m mode, e entry) {
+	if m != inAnswer && s.settled(e.id) != "" {
+		s.say(e.id+" is answered and saved: a or a choice changes the answer", false)
+		return
+	}
 	s.back = inList
 	if s.mode == inReview {
 		s.back = inReview
@@ -337,19 +401,22 @@ func (s *screen) prompt(m mode, e entry) {
 	s.mode, s.target, s.input, s.scroll, s.msg, s.msgBad = m, e, nil, 0, "", false
 	if m == inAnswer {
 		s.input = []rune(s.drafts[e.id])
+		if now := s.answered(e.id); len(s.input) == 0 && !e.isChoice(now) {
+			s.input = []rune(now)
+		}
 	}
 }
 
 func (s *screen) scrollKey(k key) {
 	page := max(1, s.h-3)
 	switch {
-	case k.name == "up" || k.r == 'k':
+	case k.name == "up":
 		s.scroll--
-	case k.name == "down" || k.r == 'j':
+	case k.name == "down":
 		s.scroll++
-	case k.name == "pgup" || k.r == 'b':
+	case k.name == "pgup" || k.name == "ctrl-u" || k.name == "ctrl-b" || k.r == 'b':
 		s.scroll -= page
-	case k.name == "pgdn" || k.r == ' ':
+	case k.name == "pgdn" || k.name == "ctrl-d" || k.name == "ctrl-f" || k.r == ' ':
 		s.scroll += page
 	case k.name == "home" || k.r == 'g':
 		s.scroll = 0
@@ -359,22 +426,34 @@ func (s *screen) scrollKey(k key) {
 	s.scroll = max(0, min(s.scroll, s.pages))
 }
 
-// promptKey edits the line being typed, for inLine and the prompts.
-func (s *screen) promptKey(k key) action {
+// edit changes the line being typed, and is whether k does that.
+func (s *screen) edit(k key) bool {
 	switch k.name {
 	case "rune":
 		s.input = append(s.input, k.r)
 	case "backspace":
-		if len(s.input) == 0 {
-			s.leavePrompt()
-			break
-		}
-		s.input = s.input[:len(s.input)-1]
+		s.input = s.input[:max(0, len(s.input)-1)]
 	case "ctrl-u":
 		s.input = nil
 	case "ctrl-w":
 		t := strings.TrimRight(string(s.input), " ")
 		s.input = []rune(t[:strings.LastIndex(t, " ")+1])
+	default:
+		return false
+	}
+	return true
+}
+
+// promptKey is a key while a line is typed, for inLine and the prompts.
+func (s *screen) promptKey(k key) action {
+	if k.name == "backspace" && len(s.input) == 0 {
+		s.leavePrompt()
+		return action{}
+	}
+	if s.edit(k) {
+		return action{}
+	}
+	switch k.name {
 	case "esc":
 		s.leavePrompt()
 	case "enter":
@@ -405,7 +484,7 @@ func (s *screen) enter(text string) action {
 			s.say("type an id and the answer, such as 2314 yes", true)
 			break
 		}
-		e, ok := s.snap.open["A-"+m[1]]
+		e, ok := s.lookup("A-" + m[1])
 		if !ok {
 			s.say("A-"+m[1]+" is not an open ask", true)
 			break
@@ -416,25 +495,21 @@ func (s *screen) enter(text string) action {
 			s.review(e)
 			break
 		}
-		s.confirm(e, m[2])
+		s.target = e
+		s.send("answer", m[2])
 	case inAnswer:
 		if text == "" {
 			s.say("no answer typed", true)
 			break
 		}
 		if m := dashRe.FindStringSubmatch(text); m != nil && s.back == inList {
-			if e, ok := s.snap.open["A-"+m[1]]; ok {
-				s.back = inList
-				s.confirm(e, m[2])
+			if e, ok := s.lookup("A-" + m[1]); ok {
+				s.target = e
+				s.send("answer", m[2])
 				break
 			}
 		}
-		text = s.target.ownWords(text)
-		if s.back == inReview && !s.target.hold {
-			s.send("answer", text)
-			break
-		}
-		s.confirm(s.target, text)
+		s.send("answer", s.target.ownWords(text))
 	case inClarify:
 		if text == "" {
 			s.say("type what you need to know", true)
@@ -456,11 +531,6 @@ func (s *screen) enter(text string) action {
 	return action{}
 }
 
-func (s *screen) confirm(e entry, answer string) {
-	s.mode, s.target, s.answer, s.scroll, s.input, s.msg, s.msgBad = inConfirm, e, answer, 0, nil, "", false
-	s.picked, s.opened = false, s.now
-}
-
 // line is one drawn line: plain text, no wider than the screen, and the
 // terminal style it is drawn in.
 type line struct{ text, style string }
@@ -472,7 +542,6 @@ const (
 	red     = "31"
 	redBold = "1;31"
 	yellow  = "33"
-	green   = "1;32"
 )
 
 // render lays the screen out: never more than h lines, none wider than w.
@@ -481,7 +550,7 @@ func (s *screen) render() []line {
 	switch {
 	case s.tooSmall():
 		out = []line{{"pane too small", bold}, {fmt.Sprintf("%d waiting", len(s.items)), plain}}
-	case s.mode == inList || s.mode == inLine:
+	case s.mode == inList || s.mode == inLine || s.mode == inFilter:
 		out = s.renderList()
 	case s.mode == inReview:
 		out = s.renderReview()
@@ -504,7 +573,13 @@ func (s *screen) message(n int) []line {
 		style = red
 	}
 	if n := len(s.unsent); msg == "" && n > 0 && s.mode == inList {
-		msg = fmt.Sprintf("%d not saved yet · u undoes %s: %s", n, s.unsent[n-1].id, cleanLine(s.unsent[n-1].text))
+		u := s.unsent[n-1]
+		e, _ := s.lookup(u.id)
+		did := map[string]string{"answer": "answered", "change": "changed to", "snooze": "snoozed until", "clarify": "asked back"}[u.do]
+		msg = fmt.Sprintf("%s %s · %s: %s · u undoes", u.id, cut(e.title(), 40), did, cleanLine(u.text))
+		if n > 1 {
+			msg += fmt.Sprintf(" · %d not saved yet", n)
+		}
 	} else if msg == "" && s.saving != "" && s.mode != inReview {
 		msg = "saving " + s.saving + "…"
 	}
@@ -574,17 +649,35 @@ func (s *screen) header() line {
 func (s *screen) renderList() []line {
 	out := []line{s.header()}
 	foot := s.message(max(1, (s.h-2)/3))
-	keys := fitKeys([]string{"enter review", "a answer", "s snooze", "q quit"}, s.w)
+	keys := fitKeys([]string{"enter review", "a answer", "/ find", "s snooze", "q quit"}, s.w)
+	if s.mode == inFilter {
+		foot = append(foot, typed("/", s.input, 1, s.w)...)
+		keys = "enter keeps it · esc shows all"
+	} else if s.filter != "" {
+		foot = append(foot, line{cut("/"+s.filter+" · esc shows all", s.w), bold})
+	}
 	if s.mode == inLine {
 		foot = append(foot, typed("> ", s.input, 2, s.w)...)
-		keys = "enter next · esc cancel"
+		keys = "enter answers · esc cancel"
 	}
 	// At least one ask stays in view, whatever is said under it.
 	if n := s.h - 3; len(foot) > n {
 		foot = foot[len(foot)-n:]
 	}
-	n := len(s.items)
+	rows := s.rows()
+	n := len(rows)
 	room := s.h - len(out) - len(foot) - 1
+	if len(s.items) == 0 {
+		switch {
+		case s.filter != "" && n == 0:
+			out = append(out, line{"Nothing matches.", plain})
+			room--
+		case s.filter == "" && s.snap.open != nil:
+			out = append(out, line{"Nothing is waiting on you.", plain})
+			room--
+		}
+	}
+	room = max(0, room)
 	switch {
 	case s.sel < s.top:
 		s.top = s.sel
@@ -592,26 +685,30 @@ func (s *screen) renderList() []line {
 		s.top = s.sel - room + 1
 	}
 	s.top = max(0, min(s.top, n-room))
-	if n == 0 && s.snap.open != nil {
-		out = append(out, line{"Nothing is waiting on you.", plain})
-	}
 	idw := 0
-	for _, e := range s.items {
+	for _, e := range rows {
 		idw = max(idw, width(e.id)-2)
 	}
 	end := min(n, s.top+room)
 	for i := s.top; i < end; i++ {
-		e, mark := s.items[i], " "
+		e, mark := rows[i], " "
 		when, style := when(e, s.snap.today)
+		done := i >= len(s.items)
+		if done {
+			when, style = "done ", dim
+		}
 		if i == s.sel {
 			mark, style = ">", style+";7"
 		}
 		text := e.title()
+		if done {
+			text = "[" + cut(cleanLine(s.decision(e.id)), 30) + "] " + text
+		}
 		if a, ok := s.queued[e.id]; ok {
 			text = "[answer queued: " + a + "] " + text
 		}
 		// Asks of one project follow each other, so only the first names it.
-		if i == s.top || s.items[i-1].project != e.project {
+		if i == s.top || i == len(s.items) || rows[i-1].project != e.project {
 			text = e.project + ": " + text
 		} else {
 			text = "· " + text
@@ -619,7 +716,7 @@ func (s *screen) renderList() []line {
 		out = append(out, line{pad(mark+when+" "+pad(e.id[2:], idw)+" "+text, s.w), style})
 	}
 	if hidden := n - (end - s.top); hidden > 0 && s.mode == inList {
-		keys = fitKeys([]string{fmt.Sprintf("+%d more ↑%d ↓%d", hidden, s.top, n-end), "enter review", "a answer", "s snooze", "q quit"}, s.w)
+		keys = fitKeys([]string{fmt.Sprintf("+%d more ↑%d ↓%d", hidden, s.top, n-end), "enter review", "a answer", "/ find", "s snooze", "q quit"}, s.w)
 	}
 	return append(append(out, foot...), line{keys, dim})
 }
@@ -664,38 +761,17 @@ func (s *screen) view(n, room int) (int, int) {
 }
 
 // renderPrompt draws the question being answered or snoozed above what is
-// typed, or the confirmation. The id is always the first line. The question
-// scrolls while an answer is typed; at the confirmation the answer does.
+// typed. The id is always the first line. The question scrolls.
 func (s *screen) renderPrompt() []line {
 	e, room := s.target, s.h-2
-	head := map[mode]string{inAnswer: "Answer " + e.id, inSnooze: "Snooze " + e.id + " until", inClarify: "What do you need to know about " + e.id + "?", inConfirm: "Save as the answer to " + e.id + "?"}[s.mode]
+	head := map[mode]string{inAnswer: "Answer " + e.id, inSnooze: "Snooze " + e.id + " until", inClarify: "What do you need to know about " + e.id + "?"}[s.mode]
 	out := []line{{head + " · " + e.project, bold}}
 	var question []string
 	ls, _ := s.doc(false)
 	for _, l := range ls {
 		question = append(question, l.text)
 	}
-	if s.mode == inConfirm {
-		foot := s.message(1)
-		if room < 3 {
-			foot = nil
-		}
-		room -= len(foot)
-		ans := wrap("> "+s.answer, s.w)
-		if e.undo != "" {
-			ans = append(ans, wrap("Undo: "+e.undo, s.w)...)
-		}
-		question = wrap(strings.TrimSpace(e.headline+"\n"+e.text), s.w)
-		q := clipLines(question, max(min(1, room-1), room-len(ans)), s.w)
-		part, pos := s.window(ans, room-len(q))
-		out = append(append(append(out, styled(q, plain)...), styled(part, green)...), foot...)
-		keys := "Enter saves · esc edits"
-		if s.picked {
-			keys = "Enter saves · a adds words · esc back"
-		}
-		return append(out, line{pos + keys, dim})
-	}
-	keys := "enter next · esc cancel"
+	keys := "enter answers · esc keeps a draft"
 	switch {
 	case s.mode == inSnooze:
 		keys = "enter: tomorrow, or type 3w, jan 15 · esc cancel"

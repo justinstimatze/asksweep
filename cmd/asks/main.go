@@ -43,6 +43,7 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
   asks drop <id> "<reason>"
   asks link <id> WS:ID                 name the task an open ask blocks, as --task does at add
   asks answer <id> "<answer>"          from any project; records %[1]s's answer and closes the ask
+  asks change <id> "<answer>"          replaces an answer already given; its asker is told both
   asks snooze <id> <date>              put an ask off until 2027-01-15, "jan 15" or 3w: it stays open, leaves list --mine,
                                        and takes no default before then; "off" brings it back; from any project
   asks watch                           a live view of %[1]s's open asks, to go through them one by one and answer;
@@ -154,7 +155,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err err
 		}
 	}
 	proj := *project
-	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "snooze" && cmd != "clarify" && cmd != "reply" && cmd != "watch" && cmd != "show" && cmd != "search" {
+	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "change" && cmd != "snooze" && cmd != "clarify" && cmd != "reply" && cmd != "watch" && cmd != "show" && cmd != "search" {
 		if proj, err = c.projectHere(); err != nil {
 			return "", err
 		}
@@ -261,6 +262,11 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err err
 			return "", errors.New(`answer takes an id and the answer: asks answer A-17 "yes"`)
 		}
 		return saveSpool(w.answer(pos[0], pos[1]))
+	case "change":
+		if len(pos) != 2 || strings.TrimSpace(pos[1]) == "" {
+			return "", errors.New(`change takes an answered ask and the new answer: asks change A-17 "no, wait for January"`)
+		}
+		return saveSpool(w.change(pos[0], pos[1]))
 	case "clarify", "reply":
 		if len(pos) != 2 || strings.TrimSpace(pos[1]) == "" {
 			return "", fmt.Errorf(`%[1]s takes an id and the text: asks %[1]s A-17 "<text>"`, cmd)

@@ -178,29 +178,25 @@ func TestTheWatchAnswersAndSnoozesOnARealTerminal(t *testing.T) {
 	p.waitFor("+1 more")
 	p.resize(60, 12)
 	p.waitFor(three[2:] + " · Rename")
-	// Both Enters arrive at once: the second came before the confirmation
-	// was drawn, so it does not count.
-	p.send(two[2:] + " eu-west\r\r")
-	p.waitFor("Save as the answer to " + two)
-	time.Sleep(300 * time.Millisecond)
+	p.send(two[2:] + " eu-west\r")
+	p.waitFor("answered: eu-west · u undoes")
 	if out := f.must("proj1", "show", two); !strings.Contains(out, "· open") {
-		t.Fatalf("saved before the confirmation was seen: %s", out)
+		t.Fatalf("saved while it could still be undone: %s", out)
 	}
 	// An ask filed meanwhile sorts first; the answer still goes to two.
 	f.must("proj1", "add", "Something more urgent?", "--why", "the pager", "--due", "2026-11-01")
-	p.send("\r")
-	p.waitFor(two + " answered: eu-west")
+	p.send("r")
 	p.waitFor("late ")
-	if b, _ := os.ReadFile(filepath.Join(f.dir, "heard")); !strings.Contains(string(b), `"id": "`+two+`"`) || !strings.Contains(string(b), `"answer": "eu-west"`) {
-		t.Fatalf("ASKS_ON_ANSWER was given %s", b)
-	}
-	p.send("G")
+	p.send("Gk") // past the done one
 	p.waitFor(">12-04 " + three[2:])
 	p.send("s3w\r")
-	p.waitFor("1 snoozed")
+	p.waitFor("snoozed until: 2026-12-22")
 	p.send("q")
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.dir, "heard")); !strings.Contains(string(b), `"id": "`+two+`"`) || !strings.Contains(string(b), `"answer": "eu-west"`) {
+		t.Fatalf("ASKS_ON_ANSWER was given %s", b)
 	}
 	if out := f.must("proj1", "show", two); !strings.Contains(out, "answer: eu-west") {
 		t.Fatalf("show %s: %s", two, out)
@@ -220,9 +216,7 @@ func TestQuittingWaitsForTheAnswerBeingSaved(t *testing.T) {
 	_, done := f.watch(p)
 	p.waitFor(id[2:] + " proj1")
 	p.send("ayes\r")
-	p.waitFor("Save as the answer")
-	p.send("\r")
-	p.waitFor("saving " + id)
+	p.waitFor("u undoes")
 	p.send("q")
 	if err := <-done; err != nil {
 		t.Fatal(err)

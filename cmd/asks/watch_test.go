@@ -76,7 +76,7 @@ func TestNothingIsDrawnOutsideThePane(t *testing.T) {
 	for _, size := range [][2]int{{60, 12}, {30, 5}, {20, 4}, {200, 50}, {10, 2}, {1, 1}} {
 		for name, keys := range map[string]string{
 			"list": "", "end of list": "G", "line": "2314 " + long, "detail": "<enter>", "detail end": "<enter>G",
-			"answer": "a" + long, "confirm": "2314 " + long + "<enter>", "confirm end": "2314 " + long + "<enter>G", "snooze": "sxx<enter>",
+			"answer": "a" + long, "answered": "2314 " + long + "<enter>", "find": "/" + long, "snooze": "sxx<enter>",
 		} {
 			s := screenWith(size[0], size[1], twelve()...)
 			press(s, keys)
@@ -132,30 +132,34 @@ func TestAQuestionOpensWholeAndScrolls(t *testing.T) {
 	}
 }
 
-func TestAnAnswerNamesItsAskAndWordsAndWaitsForASecondEnter(t *testing.T) {
-	for _, size := range [][2]int{{60, 12}, {30, 5}} {
-		for _, typed := range []string{"2314 yes, both", "A-2314 yes, both", "A-2314: yes, both", "a-2314 yes, both", "ayes, both"} {
-			s := screenWith(size[0], size[1], twelve()...)
-			if a := press(s, typed+"<enter>"); a.do != "" {
-				t.Fatalf("%q saved without a confirmation: %+v", typed, a)
-			}
-			shows(t, s, "A-2314", "Postgres or SQLite", "> yes, both", "Enter saves")
-			if a := press(s, "<enter>"); a != (action{do: "answer", id: "A-2314", text: "yes, both"}) {
-				t.Fatalf("%q: got %+v", typed, a)
-			}
+func TestAnAnswerFromTheListTakesOneEnterAndCanBeUndone(t *testing.T) {
+	for _, typed := range []string{"2314 yes, both", "A-2314 yes, both", "A-2314: yes, both", "a-2314 yes, both", "ayes, both"} {
+		s := screenWith(60, 12, twelve()...)
+		if a := press(s, typed+"<enter>"); a.do != "" || s.mode != inList {
+			t.Fatalf("%q: saved at once, or not back in the list: %+v", typed, a)
+		}
+		shows(t, s, "A-2314 Postgres or SQLite", "yes, both", "u undoes", "11 open")
+		s.now = s.now.Add(undoFor)
+		if a := s.next(); a != (action{do: "answer", id: "A-2314", text: "yes, both"}) {
+			t.Fatalf("%q: got %+v", typed, a)
+		}
+		s = screenWith(60, 12, twelve()...)
+		press(s, typed+"<enter>u")
+		s.now = s.now.Add(time.Hour)
+		if a := s.next(); a.do != "" || len(s.items) != 12 {
+			t.Fatalf("%q was not undone: %+v", typed, a)
 		}
 	}
 }
 
 // The list is reordered, and the ask itself moved or dropped, between every
-// two keys of an answer. It still goes to the ask the confirmation showed.
+// two keys of an answer. It still goes to the ask it was typed for.
 func TestARefreshNeverMovesAnAnswerToAnotherAsk(t *testing.T) {
 	es := twelve()
-	es[1].hold = true // so an answer from the review is confirmed too
 	orders := [][]entry{slices.Clone(es), es[6:], append([]entry{ent(99, "new", "2026-12-01", "Something more urgent?")}, es...)}
 	slices.Reverse(orders[0])
 	for i, order := range orders {
-		for _, typed := range []string{"j|a|y|es|<enter>", "7| yes|<enter>", "j|<enter>|a|yes|<enter>"} {
+		for _, typed := range []string{"j|a|y|es", "7| yes", "j|<enter>|a|yes"} {
 			s := screenWith(60, 12, es...)
 			for step := range strings.SplitSeq(typed, "|") {
 				press(s, step)
@@ -163,12 +167,9 @@ func TestARefreshNeverMovesAnAnswerToAnotherAsk(t *testing.T) {
 					s.update(snap(order...))
 				}
 			}
-			shows(t, s, "Save as the answer to A-7?", "日本語の質問です")
-			a := press(s, "<enter>")
-			if a.do == "" { // from the review it waits to be undone
-				s.now = s.now.Add(undoFor)
-				a = s.next()
-			}
+			press(s, "<enter>")
+			s.now = s.now.Add(undoFor)
+			a := s.next()
 			if a.id != "A-7" || a.text != "yes" {
 				t.Fatalf("order %d, %s: the answer went to %+v", i, typed, a)
 			}
@@ -188,17 +189,17 @@ func TestAnIdThatIsNotOpenIsRefused(t *testing.T) {
 	s := screenWith(60, 12, twelve()...)
 	press(s, "4000 yes<enter>")
 	shows(t, s, "A-4000 is not an open ask")
-	if a := press(s, "<enter>"); a.do != "" || s.mode == inConfirm {
+	if a := press(s, "<enter>"); a.do != "" || len(s.unsent) > 0 {
 		t.Fatalf("it went on to %+v", a)
 	}
 }
 
 func TestATooSmallPaneSavesNothing(t *testing.T) {
 	s := screenWith(60, 12, twelve()...)
-	press(s, "ayes<enter>")
+	press(s, "ayes")
 	s.w, s.h = 60, 2
-	if a := press(s, "<enter>"); a.do != "" {
-		t.Fatalf("saved an answer the pane could not show: %+v", a)
+	if press(s, "<enter>"); len(s.unsent) != 0 {
+		t.Fatalf("took an answer the pane could not show: %+v", s.unsent)
 	}
 }
 
@@ -239,13 +240,19 @@ func TestAFailedReadKeepsTheListAndSaysSo(t *testing.T) {
 
 func TestAFailedAnswerIsShownAndItsWordsComeBack(t *testing.T) {
 	s := screenWith(60, 12, twelve()...)
-	a := press(s, "ayes, but in March<enter><enter>")
+	later := func() action {
+		s.now = s.now.Add(undoFor)
+		return s.next()
+	}
+	press(s, "ayes, but in March<enter>")
+	a := later()
 	s.saved(a, "", errors.New("refused by policy"))
 	shows(t, s, "A-2314 NOT saved: refused by policy", ">late  2314")
 	press(s, "a")
 	shows(t, s, "> yes, but in March█")
 	s = screenWith(60, 12, twelve()...)
-	a = press(s, "ayes<enter><enter>")
+	press(s, "ayes<enter>")
+	a = later()
 	s.saved(a, "ok A-2314 answered: yes\n"+onAnswerFailed+"exit status 1\n", nil)
 	shows(t, s, "A-2314 answered: yes · the answer is saved", "failed: exit status 1", "11 open")
 	s.saved(action{do: "answer", id: "A-7", text: "yes"}, "spooled: tafereel is unreachable\n", nil)
@@ -256,7 +263,9 @@ func TestSnoozeInTheWatchTakesADate(t *testing.T) {
 	s := screenWith(60, 12, twelve()...)
 	press(s, "ssoon<enter>")
 	shows(t, s, "Snooze A-2314 until", `"soon" is not a date`)
-	if a := press(s, "<ctrl-u>3w<enter>"); a != (action{do: "snooze", id: "A-2314", text: "2027-01-13"}) {
+	press(s, "<ctrl-u>3w<enter>")
+	s.now = s.now.Add(undoFor)
+	if a := s.next(); a != (action{do: "snooze", id: "A-2314", text: "2027-01-13"}) {
 		t.Fatalf("got %+v", a)
 	}
 }

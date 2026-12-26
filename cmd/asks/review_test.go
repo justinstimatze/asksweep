@@ -52,40 +52,90 @@ func TestUndoStepsBackThroughEveryUnsavedAnswer(t *testing.T) {
 	}
 }
 
-func TestAHeldAskIsReadToItsEndAndConfirmed(t *testing.T) {
-	es := three()[2:]
-	es[0].text = strings.Repeat("a long story ", 60) + "the end."
-	s := screenWith(61, 12, es...)
+func TestAHeldAskNeedsAChoiceOfItsOwn(t *testing.T) {
+	s := screenWith(61, 12, three()[2:]...)
 	press(s, "<enter>")
-	for range 20 {
-		if s.mode == inConfirm {
-			break
-		}
-		if strings.Contains(shown(s), "it is cheaper") && s.scroll < s.pages {
-			t.Fatal("the end showed too early")
-		}
-		press(s, "1")
-	}
-	for i, seen := range s.seen {
-		if !seen {
-			t.Fatalf("line %d was never drawn before the choice counted", i)
-		}
-	}
-	shows(t, s, "Save as the answer to A-3?", "Old reports", "> First: it costs an hour", "Undo: cannot", "Enter saves")
-	if press(s, "1x y"); s.mode != inConfirm || len(s.unsent) != 0 {
-		t.Fatal("a stray key left the confirmation")
-	}
-	press(s, "<esc>")
-	shows(t, s, "1/1 harbor A-3")
 	shown(s)
-	press(s, "1<enter>")
-	if len(s.unsent) != 1 || s.unsent[0].text != "First: it costs an hour" {
+	press(s, "<enter>")
+	if len(s.unsent) != 0 {
+		t.Fatal("Enter took a choice nobody moved to")
+	}
+	shows(t, s, "to a choice first")
+	press(s, "<down><down><enter>")
+	if len(s.unsent) != 1 || s.unsent[0].text != "Second: it costs a day" || s.unsent[0].at.Sub(s.now) != undoFor {
 		t.Fatalf("unsent: %+v", s.unsent)
 	}
 }
 
-// Keys that come faster than anyone reads, held down or pasted, choose nothing.
-func TestAStrayKeyChoosesNothing(t *testing.T) {
+func TestEnterTakesTheMarkedChoice(t *testing.T) {
+	s := screenWith(61, 14, three()...)
+	marked := func() (out string) {
+		for _, l := range s.render() {
+			if strings.HasSuffix(l.style, ";7") {
+				out += l.text
+			}
+		}
+		return out
+	}
+	press(s, "<enter>")
+	if got := marked(); got != "1 First (recommended)" {
+		t.Fatalf("marked %q", got)
+	}
+	press(s, "j")
+	if got := marked(); got != "2 Second" {
+		t.Fatalf("marked %q", got)
+	}
+	press(s, "<enter>")
+	shows(t, s, "2/3 harbor A-2")
+	press(s, "<enter>")
+	if len(s.unsent) != 2 || s.unsent[0].text != "Second: it costs a day" || s.unsent[1].text != "First: it costs an hour" {
+		t.Fatalf("%+v", s.unsent)
+	}
+	es := three()[:1]
+	es[0].advice = "none: only you know"
+	s = screenWith(61, 14, es...)
+	press(s, "<enter>")
+	if got := marked(); got != "" {
+		t.Fatalf("marked %q with no recommendation", got)
+	}
+}
+
+func TestAMarkedChoiceIsScrolledIntoView(t *testing.T) {
+	es := three()[:1]
+	es[0].text = strings.Repeat("a long story ", 60) + "the end."
+	s := screenWith(61, 12, es...)
+	press(s, "<enter>")
+	shown(s)
+	press(s, "<down>")
+	shows(t, s, "2 Second", "it costs a day")
+	press(s, "<enter>")
+	if len(s.unsent) != 1 || s.unsent[0].text != "Second: it costs a day" {
+		t.Fatalf("%+v", s.unsent)
+	}
+}
+
+func TestFindNarrowsTheListAndTheReview(t *testing.T) {
+	s := screenWith(61, 12, three()...)
+	press(s, "/pumps")
+	shows(t, s, "Dry day", "/pumps█")
+	if len(s.items) != 1 {
+		t.Fatalf("%d asks match", len(s.items))
+	}
+	press(s, "<enter>")
+	shows(t, s, "/pumps · esc shows all")
+	press(s, "<enter>")
+	shows(t, s, "1/1 harbor A-2")
+	press(s, "<esc>")
+	press(s, "<esc>")
+	if len(s.items) != 3 {
+		t.Fatalf("Esc left %d asks", len(s.items))
+	}
+	press(s, "/zzz")
+	shows(t, s, "Nothing matches.")
+}
+
+// Taps count however fast they come; pasted keys and a key held down do not.
+func TestFastKeysCountAndRepeatedOnesDoNot(t *testing.T) {
 	s := screenWith(61, 12, three()...)
 	press(s, "<enter>")
 	shown(s)
@@ -95,29 +145,24 @@ func TestAStrayKeyChoosesNothing(t *testing.T) {
 		shown(s)
 	}
 	one := key{name: "rune", r: '1'}
-	hit(100*time.Millisecond, one)
-	if len(s.unsent) != 0 {
-		t.Fatal("a key typed ahead chose")
-	}
 	hit(2*time.Second, key{name: "rune", r: '1', pasted: true})
 	hit(2*time.Second, key{name: "rune", r: '9'})
 	if len(s.unsent) != 0 {
 		t.Fatalf("it chose %+v", s.unsent)
 	}
-	hit(2*time.Second, one) // this one counts, and is then held down
-	hit(600*time.Millisecond, one)
+	hit(100*time.Millisecond, one)
+	hit(100*time.Millisecond, one)
+	if len(s.unsent) != 2 || s.target.id != "A-3" {
+		t.Fatalf("two quick taps: %+v", s.unsent)
+	}
+	press(s, "uu")
+	shown(s)
+	hit(time.Second, one)
 	for range 200 {
-		hit(30*time.Millisecond, one)
+		hit(33*time.Millisecond, one)
 	}
 	if len(s.unsent) != 1 || s.target.id != "A-2" {
 		t.Fatalf("a held key answered more than one ask: %+v", s.unsent)
-	}
-	// Held Enter on a confirmation: the Enter that opened it does not save it.
-	s = screenWith(61, 12, three()[2:]...)
-	press(s, "<enter>aso be it<enter>")
-	hit(600*time.Millisecond, key{name: "enter"})
-	if s.mode != inConfirm {
-		t.Fatal("a held Enter confirmed")
 	}
 }
 
@@ -128,7 +173,7 @@ func TestAChoiceCountsOnlyOnceItsConsequenceWasShown(t *testing.T) {
 	press(s, "<enter>")
 	shows(t, s, "1 First  2 Second", "space: ")
 	press(s, "2")
-	shows(t, s, "it costs a day", "read on, then press 2")
+	shows(t, s, "it costs a day", "Enter or 2 again chooses it")
 	press(s, "2")
 	if len(s.unsent) != 1 {
 		t.Fatal("the second press did not count")
@@ -227,8 +272,8 @@ func TestTheReviewFitsEveryPane(t *testing.T) {
 			shows(t, s, "1 First (recommended)", "2 Second (default, never taken by itself)")
 		}
 		press(s, "2")
-		check("confirm")
-		press(s, "<esc>?")
+		check("chosen")
+		press(s, "/a<esc>?")
 		check("help")
 		press(s, "xm")
 		check("ask back")
@@ -359,4 +404,67 @@ func TestAnAskSentBackWaitsForItsAskerAndTakesNoDefault(t *testing.T) {
 	if out := f.must("proj1", "sweep", "--local"); !strings.Contains(out, "defaulted "+id) {
 		t.Fatalf("the default is not taken after the reply: %s", out)
 	}
+}
+
+func TestAnAnswerCanBeChangedBeforeAndAfterItIsSaved(t *testing.T) {
+	es := three()
+	s := screenWith(61, 14, es...)
+	press(s, "<enter>")
+	shown(s)
+	press(s, "1") // A-1
+	shown(s)
+	press(s, "<left>")
+	shows(t, s, "Job queue", "not saved yet: First")
+	press(s, "2")
+	s.now = s.now.Add(undoFor)
+	a := s.next()
+	if a != (action{do: "answer", id: "A-1", text: "Second: it costs a day"}) {
+		t.Fatalf("the change was lost: %+v", a)
+	}
+	s.saved(a, "ok A-1 answered\n", nil)
+	s.update(snap(es[1:]...))
+	press(s, "<esc>")
+	shows(t, s, "2 open", "done  1 harbor: [Second: it costs a day] Job queue")
+
+	press(s, "G<enter>")
+	shows(t, s, "Job queue", "your answer, saved: Second")
+	press(s, "s") // a saved answer cannot be put off
+	shows(t, s, "is answered and saved")
+	press(s, "2") // the same answer again
+	if len(s.unsent) != 0 {
+		t.Fatalf("the same answer is saved again: %+v", s.unsent)
+	}
+	press(s, "<esc>G<enter>")
+	shown(s)
+	press(s, "1")
+	press(s, "u") // back to the saved one
+	shows(t, s, "your answer stays: Second")
+	press(s, "ano, wait")
+	shows(t, s, "no, wait")
+	press(s, "<enter>")
+	s.update(snap(es[1:]...)) // a read while it waits keeps it
+	s.now = s.now.Add(undoFor)
+	if a = s.next(); a != (action{do: "change", id: "A-1", text: "no, wait"}) {
+		t.Fatalf("got %+v", a)
+	}
+	s.saved(a, "", errors.New("refused"))
+	press(s, "<esc><esc>")
+	shows(t, s, "[Second: it costs a day]") // what is saved still stands
+}
+
+func TestChangeReopensTheAskAndTellsBothAnswers(t *testing.T) {
+	f := newFixture(t)
+	f.onAnswer(`cat > "$1"`)
+	id := idOf(t, f.must("proj1", "add", "Ship it?", "--why", "the release waits"))
+	f.must("proj1", "answer", id, "yes")
+	f.must("proj2", "change", id, "no, in January")
+	if out := f.must("proj1", "show", id); !strings.Contains(out, "answer: no, in January") || !strings.Contains(out, "· closed") {
+		t.Fatalf("show: %s", out)
+	}
+	if b := run(t, f.dir, nil, "cat", "heard"); !strings.Contains(b, `"answer": "no, in January"`) || !strings.Contains(b, `"answer_was": "yes"`) {
+		t.Fatalf("ASKS_ON_ANSWER was given %s", b)
+	}
+	dropped := idOf(t, f.must("proj1", "add", "Rename it?", "--why", "the tag"))
+	f.must("proj1", "drop", dropped, "moot")
+	f.refused("proj1", "closed with no answer", "change", dropped, "yes")
 }

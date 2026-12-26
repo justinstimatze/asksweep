@@ -35,6 +35,8 @@ type ws struct {
 	c cfg
 	// ctx bounds the tafereel calls; nil means no bound.
 	ctx context.Context
+	// was is the answer that change is replacing.
+	was string
 }
 
 type section struct {
@@ -524,6 +526,30 @@ func (w *ws) answer(id, text string) (string, error) {
 	return fmt.Sprintf("ok %s answered: %s\n", shortID(t.ID), text) +
 		w.relay(t, fmt.Sprintf("Answered %s, the ask this task waits on (%s): %s", shortID(t.ID), oneLine(t.sec("spec")), text)) +
 		w.onAnswer(t, text), nil
+}
+
+// change replaces the person's answer to an ask that it closed. The ask is
+// reopened and answered again, so both answers stay in its history.
+func (w *ws) change(id, text string) (string, error) {
+	t, err := w.find(id)
+	if err == nil {
+		return w.answer(id, text)
+	}
+	if t.ID == "" || !strings.HasPrefix(t.ID, "a-") {
+		return "", err
+	}
+	was := t.lastAnswer()
+	if was == "" {
+		return "", fmt.Errorf("%s was closed with no answer: %w", shortID(t.ID), err)
+	}
+	if was == text {
+		return fmt.Sprintf("ok %s keeps its answer: %s\n", shortID(t.ID), text), nil
+	}
+	if err := w.write("reopen", "asks", "-task", t.ID, "-text", fmt.Sprintf("%s changed the answer", w.c.person)); err != nil {
+		return "", err
+	}
+	w.was = was
+	return w.answer(id, text)
 }
 
 // linkTask records the task an open ask blocks, once: an ask already
