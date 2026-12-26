@@ -57,8 +57,9 @@ func (w *ws) projectBlock(proj, worktree string, tasks []task) string {
 			loose = append(loose, t)
 		}
 	}
+	told := w.answeredLately(proj, worktree, tasks)
 	if len(asks)+len(loose) == 0 {
-		return ""
+		return told
 	}
 	mine := func(t task) bool { return worktree == "" || t.worktree() == worktree }
 	pastDue := func(t task) bool { return t.due() != "" && t.due() < w.c.today.Format(time.DateOnly) }
@@ -97,6 +98,7 @@ func (w *ws) projectBlock(proj, worktree string, tasks []task) string {
 		shown = append(shown, t)
 	}
 	var b strings.Builder
+	b.WriteString(told)
 	fmt.Fprintf(&b, "asks for %s: %d open for %s, %d loose ends\n", proj, len(asks), w.c.person, len(loose))
 	for _, t := range shown {
 		fmt.Fprintf(&b, "%s%s · %dd%s · %s\n", shortID(t.ID), worktreeTag(t), w.ageDays(t), w.dueNote(t), clip(oneLine(t.sec("spec")), 200))
@@ -129,6 +131,36 @@ func (w *ws) projectBlock(proj, worktree string, tasks []task) string {
 		fmt.Fprintf(&b, "%s · %s (when: %s)\n", line, oneLine(t.sec("spec")), oneLine(t.sec("when")))
 	}
 	b.WriteString("answered: asks answer <id> \"<words>\" · close: asks done <L-id> · drop: asks drop <id> \"<why>\" · new: asks add / asks defer (asks -h)\n")
+	return b.String()
+}
+
+// answeredFor is how long an answer is shown to new sessions.
+const answeredFor = 48 * time.Hour
+
+// answeredLately is the newest answers, at most 5, to the asks filed here:
+// the session that asked may have ended before they came.
+func (w *ws) answeredLately(proj, worktree string, tasks []task) string {
+	var got []task
+	for _, t := range tasks {
+		if t.ID[0] == 'a' && !t.open() && projectOf(t) == proj && t.lastAnswer() != "" && t.Closed != nil &&
+			time.Since(time.Unix(t.Closed.At, 0)) < answeredFor &&
+			(worktree == "" || t.worktree() == worktree || t.worktree() == allWorktrees) {
+			got = append(got, t)
+		}
+	}
+	if len(got) == 0 {
+		return ""
+	}
+	slices.SortFunc(got, func(a, b task) int { return cmp.Compare(b.Closed.At, a.Closed.At) })
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s answered in the last two days (act on any not carried out yet):\n", w.c.person)
+	for i, t := range got {
+		if i == 5 {
+			fmt.Fprintf(&b, "omitted: %d more\n", len(got)-5)
+			break
+		}
+		fmt.Fprintf(&b, "%s · %s → %s\n", shortID(t.ID), clip(headlineOf(t.sec("headline"), oneLine(t.sec("spec"))), 90), clip(oneLine(t.lastAnswer()), 160))
+	}
 	return b.String()
 }
 

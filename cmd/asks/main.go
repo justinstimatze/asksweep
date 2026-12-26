@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	chk "github.com/justinstimatze/asksweep/internal/checks"
 	ver "github.com/justinstimatze/asksweep/internal/version"
@@ -39,7 +40,7 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
                                        security); the default is only a recommendation, the sweep never applies it,
                                        and once past due it shows as OVERDUE at the top and stays open
   asks defer "<work>" --when "<event>" (--check KIND:ARG | --days 3..30)
-  asks done <id> [--note "<text>"]     loose ends only; an ask closes with asks answer (his words) or asks drop
+  asks done <id> [--note "<text>"]     loose ends only; an ask closes with asks answer (their words) or asks drop
   asks drop <id> "<reason>"
   asks link <id> WS:ID                 name the task an open ask blocks, as --task does at add
   asks answer <id> "<answer>"          from any project; records %[1]s's answer and closes the ask
@@ -103,6 +104,7 @@ func main() {
 		return
 	}
 	out, err := dispatch(config(), os.Args[1], os.Args[2:], true)
+	out = printable(out)
 	if out != "" {
 		fmt.Print(out)
 	}
@@ -326,6 +328,17 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err err
 		return w.inbox(*owner, proj)
 	}
 	return "", fmt.Errorf("unknown command %q; asks -h lists them", cmd)
+}
+
+// printable drops the control characters an item's text can carry, so none
+// of them reaches a terminal as an escape sequence.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // parse lets flags come before or after the positional arguments. Everything

@@ -38,7 +38,7 @@ Requires Go 1.26 or later, git, [jq](https://jqlang.github.io/jq/) only for the 
 
 The setup script is not installed by `go install`, so clone the repository first:
 
-    go install github.com/justinstimatze/tafereel/cmd/tafereel@v0.2.8
+    go install github.com/justinstimatze/tafereel/cmd/tafereel@v0.2.9
     git clone https://github.com/justinstimatze/asksweep && cd asksweep
     make install        # installs asks and asksweep, with the version from the git tag
 
@@ -97,7 +97,8 @@ anything fails.
 reply named one, and it is still open, the agent is told to close it when your message answers it.
 Without it, what you answer in the chat keeps waiting in `asks watch`.
 
-`asks hook` reads the local clone only, so it never waits on the network, and prints nothing when
+`asks hook` opens a session with the answers this checkout's asks got in the last two days, so an
+answer given while no session was running still reaches one. It reads the local clone only, so it never waits on the network, and prints nothing when
 there is nothing to say. Otherwise it shows the project's open asks (at most eight of this
 checkout's), up to three loose ends, and one line for you when your own count changed, your
 oldest ask is over a week old, or the sweep has not run in three hours. Any error makes it silent;

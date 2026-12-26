@@ -32,7 +32,7 @@ func init() {
 		what which who whom whose when where why how was were has have had does did done can could should would will
 		shall may might must its it's our ours they them their there here then than just also only any all each
 		some such about over under after before again more most other same very too yes now out off one two own
-		let lets get got make made use used being been doing ask asks asked question answer answered justin please`) {
+		let lets get got make made use used being been doing ask asks asked question answer answered please`) {
 		stopWords[w] = true
 	}
 }

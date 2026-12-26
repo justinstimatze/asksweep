@@ -65,3 +65,21 @@ func TestAnAnswerInTheChatIsTiedToItsAsk(t *testing.T) {
 		t.Fatalf("a closed ask: %q", out)
 	}
 }
+
+func TestANewSessionIsToldTheAnswersItMissed(t *testing.T) {
+	f := newFixture(t)
+	id := idOf(t, f.must("proj1", "add", "Ship it?", "--why", "the release waits"))
+	if out := f.must("proj1", "hook"); strings.Contains(out, "answered in the last") {
+		t.Fatalf("nothing was answered: %s", out)
+	}
+	f.must("proj2", "answer", id, "yes, \x1b[31mtoday")
+	if out := f.must("proj1", "hook"); !strings.Contains(out, id+" · Ship it? → yes, ") {
+		t.Fatalf("hook: %s", out)
+	}
+	if out := f.must("proj2", "hook"); strings.Contains(out, id) {
+		t.Fatalf("another project was told: %s", out)
+	}
+	if out := f.must("proj1", "show", id); strings.ContainsRune(out, 0x1b) {
+		t.Fatalf("an escape reached the terminal: %q", out)
+	}
+}

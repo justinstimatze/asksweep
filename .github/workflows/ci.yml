@@ -14,7 +14,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install tafereel (the asks tests drive it)
-        run: go install github.com/justinstimatze/tafereel/cmd/tafereel@latest
+        run: go install "$(grep -oE 'github.com/justinstimatze/tafereel/cmd/tafereel@v[0-9.]+' README.md | head -1)" # the version the README names
       - name: Git identity for the tests' scratch repositories
         run: |
           git config --global user.name ci
