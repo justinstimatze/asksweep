@@ -37,4 +37,4 @@ if [ ! -e "$ASKS_CONFIG" ]; then
     [ -z "${ASKS_ROOT:-}" ] || echo "ASKS_ROOT=$ASKS_ROOT"; [ -z "${ASKS_GROUPS:-}" ] || echo "ASKS_GROUPS=$ASKS_GROUPS"; } > "$ASKS_CONFIG"
 fi
 echo "Ready, once $PERSON grants it. On the machine with $PERSON's key, in the asks clone:"
-echo "  tafereel grant -repo . -roots <roots> -as $PERSON -key <person key> -agent $A@$PERSON -agent-key \"$(cat "$ASKS_KEYS/$A.pub")\" -roles worker"
+echo "  tafereel grant -repo . -roots <roots> -as $PERSON -key <person key> -agent $A@$PERSON -agent-key \"$(cat "$ASKS_KEYS/$A.pub")\" -roles worker,gardener"
