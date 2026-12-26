@@ -77,14 +77,14 @@ func (w *ws) projectBlock(proj, worktree string, tasks []task) string {
 	// many asks, and a session should not open on all of them.
 	everyone := func(t task) bool { return t.worktree() == allWorktrees && worktree != allWorktrees }
 	slices.SortFunc(asks, func(a, b task) int {
-		return cmp.Or(first(a, b, w.overdueHeld), first(a, b, mine), first(a, b, everyone), first(a, b, pastDue), cmp.Compare(a.filedAt(), b.filedAt()))
+		return cmp.Or(first(a, b, task.needsContext), first(a, b, w.overdueHeld), first(a, b, mine), first(a, b, everyone), first(a, b, pastDue), cmp.Compare(a.filedAt(), b.filedAt()))
 	})
 	slices.SortFunc(loose, func(a, b task) int { return cmp.Or(first(a, b, mine), cmp.Compare(w.expiry(a), w.expiry(b))) })
 	var shown []task
 	nMine, nAll, nOther := 0, 0, 0
 	for _, t := range asks {
 		switch {
-		case w.overdueHeld(t): // held for the person: always shown
+		case w.overdueHeld(t), t.needsContext(): // held for the person, or waiting on this project: always shown
 		case mine(t) && nMine < 8:
 			nMine++
 		case everyone(t) && nAll < 3:
@@ -100,6 +100,9 @@ func (w *ws) projectBlock(proj, worktree string, tasks []task) string {
 	fmt.Fprintf(&b, "asks for %s: %d open for %s, %d loose ends\n", proj, len(asks), w.c.person, len(loose))
 	for _, t := range shown {
 		fmt.Fprintf(&b, "%s%s · %dd%s · %s\n", shortID(t.ID), worktreeTag(t), w.ageDays(t), w.dueNote(t), clip(oneLine(t.sec("spec")), 200))
+		if t.needsContext() {
+			fmt.Fprintf(&b, "  %s can't decide %s without this; answer it with asks reply %s \"<text>\"\n", w.c.person, shortID(t.ID), shortID(t.ID))
+		}
 	}
 	if snoozed > 0 {
 		fmt.Fprintf(&b, "snoozed by %s: %d more asks, not to be raised again before their date · asks list --snoozed\n", w.c.person, snoozed)
@@ -157,7 +160,7 @@ func (w *ws) ageDays(t task) int {
 func (w *ws) personLine(tasks []task) string {
 	n, oldest := 0, 0
 	for _, t := range tasks {
-		if w.waiting(t) && !w.snoozed(t) {
+		if w.waiting(t) && !w.snoozed(t) && !t.needsContext() {
 			n++
 			oldest = max(oldest, w.ageDays(t))
 		}

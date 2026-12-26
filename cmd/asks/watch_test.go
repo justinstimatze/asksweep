@@ -11,7 +11,7 @@ import (
 
 func ent(n int, project, due, text string) entry {
 	id := fmt.Sprintf("A-%d", n)
-	return entry{id: id, project: project, due: due, text: text, body: id + " · " + project + " · open\n" + text + "\n\nwhy: " + strings.Repeat("the release waits ", 30)}
+	return entry{id: id, project: project, due: due, text: text, why: strings.TrimSpace(strings.Repeat("the release waits ", 30)), asked: "2026-12-19", from: project}
 }
 
 func snap(es ...entry) snapshot {
@@ -38,15 +38,17 @@ func screenWith(w, h int, es ...entry) *screen {
 	return s
 }
 
-// press types text, where <name> is a named key.
+// press types text, where <name> is a named key, one key every two seconds.
 func press(s *screen, text string) (last action) {
 	for len(text) > 0 {
 		if text[0] == '<' {
 			name, rest, _ := strings.Cut(text[1:], ">")
+			s.now = s.now.Add(2 * time.Second)
 			last, text = s.key(key{name: name}), rest
 			continue
 		}
 		r := []rune(text)[0]
+		s.now = s.now.Add(2 * time.Second)
 		last, text = s.key(key{name: "rune", r: r}), text[len(string(r)):]
 	}
 	return last
@@ -97,16 +99,16 @@ func TestNothingIsDrawnOutsideThePane(t *testing.T) {
 func TestTheListShowsEachAskOnOneLineAndCountsTheHidden(t *testing.T) {
 	s := screenWith(60, 12, twelve()...)
 	ls := strings.Split(shown(s), "\n")
-	if len(ls) != 12 || !strings.HasPrefix(ls[0], "NEEDS YOU  12 open, 1 overdue") || !strings.HasPrefix(ls[1], ">late  A-2314 harbor       Postgres or SQLite") ||
-		!strings.HasPrefix(ls[2], " today A-7 ") || !strings.HasPrefix(ls[3], " 01-01 A-20 ") || !strings.HasPrefix(ls[11], "+2 more ↑0 ↓2 ") {
+	if len(ls) != 12 || !strings.HasPrefix(ls[0], "NEEDS YOU  12 open, 1 overdue") || !strings.HasPrefix(ls[1], ">late  2314 harbor: Postgres or SQLite") ||
+		!strings.HasPrefix(ls[2], " today 7    a-project-with-a-long-name: ") || !strings.HasPrefix(ls[3], " 01-01 20   orchard: ") || !strings.HasPrefix(ls[11], "+2 more ↑0 ↓2 ") {
 		t.Fatalf("60x12:\n%s", shown(s))
 	}
 	s = screenWith(30, 5, twelve()...)
-	shows(t, s, "12 open, 1 overdue", ">late  A-2314 harbor", "+9 more ↑0 ↓9")
+	shows(t, s, "12 open, 1 overdue", ">late  2314 harbor", "+9 more ↑0 ↓9")
 	press(s, "G")
-	shows(t, s, ">01-10 A-29", "+9 more ↑9 ↓0")
+	shows(t, s, ">01-10 29 ", "+9 more ↑9 ↓0")
 	press(s, "<up><up><up>k")
-	shows(t, s, ">01-06 A-25", "+9 more ↑7 ↓2")
+	shows(t, s, ">01-06 25 ", "+9 more ↑7 ↓2")
 	s = screenWith(60, 12)
 	shows(t, s, "Nothing is waiting on you.")
 }
@@ -116,13 +118,13 @@ func TestAQuestionOpensWholeAndScrolls(t *testing.T) {
 		e := ent(5, "harbor", "", "First words. "+strings.Repeat("middle ", 60)+"last words")
 		s := screenWith(size[0], size[1], e)
 		press(s, "<enter>")
-		shows(t, s, "A-5 · harbor", "First words.")
+		shows(t, s, "1/1 harbor A-5", "First words.")
 		all := shown(s)
 		for range 100 {
 			press(s, "<down>")
 			all += "\n" + shown(s)
 		}
-		if !strings.Contains(strings.Join(strings.Fields(all), " "), "last words") || !strings.Contains(all, "why: the release waits") {
+		if !strings.Contains(strings.Join(strings.Fields(all), " "), "last words") || !strings.Contains(all, "Why: the release waits") {
 			t.Fatalf("%v: scrolling does not reach the end:\n%s", size, all)
 		}
 		press(s, "<esc>")
@@ -149,6 +151,7 @@ func TestAnAnswerNamesItsAskAndWordsAndWaitsForASecondEnter(t *testing.T) {
 // two keys of an answer. It still goes to the ask the confirmation showed.
 func TestARefreshNeverMovesAnAnswerToAnotherAsk(t *testing.T) {
 	es := twelve()
+	es[1].hold = true // so an answer from the review is confirmed too
 	orders := [][]entry{slices.Clone(es), es[6:], append([]entry{ent(99, "new", "2026-12-01", "Something more urgent?")}, es...)}
 	slices.Reverse(orders[0])
 	for i, order := range orders {
@@ -161,7 +164,12 @@ func TestARefreshNeverMovesAnAnswerToAnotherAsk(t *testing.T) {
 				}
 			}
 			shows(t, s, "Save as the answer to A-7?", "日本語の質問です")
-			if a := press(s, "<enter>"); a.id != "A-7" || a.text != "yes" {
+			a := press(s, "<enter>")
+			if a.do == "" { // from the review it waits to be undone
+				s.now = s.now.Add(undoFor)
+				a = s.next()
+			}
+			if a.id != "A-7" || a.text != "yes" {
 				t.Fatalf("order %d, %s: the answer went to %+v", i, typed, a)
 			}
 		}
@@ -173,7 +181,7 @@ func TestTheSelectionFollowsItsAskAcrossARefresh(t *testing.T) {
 	s := screenWith(60, 12, es...)
 	press(s, "jj")
 	s.update(snap(append([]entry{ent(99, "new", "2026-12-01", "More urgent?")}, es...)...))
-	shows(t, s, ">01-01 A-20")
+	shows(t, s, ">01-01 20 ")
 }
 
 func TestAnIdThatIsNotOpenIsRefused(t *testing.T) {
@@ -220,7 +228,7 @@ func TestKeysSplitAcrossReadsAreStillOneKey(t *testing.T) {
 func TestAFailedReadKeepsTheListAndSaysSo(t *testing.T) {
 	s := screenWith(60, 12, twelve()...)
 	s.readErr = "no answer from tafereel"
-	shows(t, s, "NOT UPDATED since 14:02", "A-2314", "the last read failed: no answer from tafereel")
+	shows(t, s, "NOT UPDATED since 14:02", "2314 harbor", "the last read failed: no answer from tafereel")
 	n := snap(twelve()...)
 	n.stale, n.at = "remote unreachable", n.at.Add(time.Hour)
 	s.update(n)
@@ -233,7 +241,7 @@ func TestAFailedAnswerIsShownAndItsWordsComeBack(t *testing.T) {
 	s := screenWith(60, 12, twelve()...)
 	a := press(s, "ayes, but in March<enter><enter>")
 	s.saved(a, "", errors.New("refused by policy"))
-	shows(t, s, "A-2314 NOT saved: refused by policy", ">late  A-2314")
+	shows(t, s, "A-2314 NOT saved: refused by policy", ">late  2314")
 	press(s, "a")
 	shows(t, s, "> yes, but in March█")
 	s = screenWith(60, 12, twelve()...)

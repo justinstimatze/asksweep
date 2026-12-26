@@ -20,15 +20,22 @@ const onAnswerLimit = 5 * time.Second
 // saved, so a failure is only reported: it returns "" or one line saying
 // what went wrong.
 func (w *ws) onAnswer(t task, text string) string {
-	argv := strings.Fields(w.c.onAnswer)
+	return w.tell(w.c.onAnswer, onAnswerFailed, t, func(it *item) {
+		it.Answer, it.Status, it.PastDue, it.Snoozed = text, "closed", false, ""
+	})
+}
+
+// tell runs command with the item's JSON, after change, on stdin.
+func (w *ws) tell(command, failed string, t task, change func(*item)) string {
+	argv := strings.Fields(command)
 	if len(argv) == 0 {
 		return ""
 	}
 	it := w.item(t)
-	it.Answer, it.Status, it.PastDue, it.Snoozed = text, "closed", false, ""
+	change(&it)
 	in, err := encode(it)
 	if err != nil {
-		return onAnswerFailed + err.Error() + "\n"
+		return failed + err.Error() + "\n"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), onAnswerLimit)
 	defer cancel()
@@ -41,7 +48,7 @@ func (w *ws) onAnswer(t task, text string) string {
 	out, err := cmd.CombinedOutput()
 	switch {
 	case ctx.Err() != nil:
-		return fmt.Sprintf("%sstopped after %s\n", onAnswerFailed, onAnswerLimit)
+		return fmt.Sprintf("%sstopped after %s\n", failed, onAnswerLimit)
 	case err == nil || errors.Is(err, exec.ErrWaitDelay): // it exited 0 and left a child holding its output
 		return ""
 	}
@@ -49,7 +56,10 @@ func (w *ws) onAnswer(t task, text string) string {
 	if l := oneLine(clean(string(out))); l != "" {
 		msg += ": " + l
 	}
-	return onAnswerFailed + msg + "\n"
+	return failed + msg + "\n"
 }
 
-const onAnswerFailed = "the answer is saved, but ASKS_ON_ANSWER failed: "
+const (
+	onAnswerFailed  = "the answer is saved, but ASKS_ON_ANSWER failed: "
+	onClarifyFailed = "the question is saved, but ASKS_ON_CLARIFY failed: "
+)

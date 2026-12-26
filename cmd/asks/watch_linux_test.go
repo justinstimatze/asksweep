@@ -173,11 +173,11 @@ func TestTheWatchAnswersAndSnoozesOnARealTerminal(t *testing.T) {
 	three := idOf(t, f.must("proj2", "add", "Rename the module?", "--why", "the tag waits", "--due", "2026-12-04"))
 	p := newPty(t, 60, 12)
 	_, done := f.watch(p)
-	p.waitFor(">12-02 " + one)
+	p.waitFor(">12-02 " + one[2:])
 	p.resize(30, 4)
 	p.waitFor("+1 more")
 	p.resize(60, 12)
-	p.waitFor(three)
+	p.waitFor(three[2:] + " · Rename")
 	// Both Enters arrive at once: the second came before the confirmation
 	// was drawn, so it does not count.
 	p.send(two[2:] + " eu-west\r\r")
@@ -195,7 +195,7 @@ func TestTheWatchAnswersAndSnoozesOnARealTerminal(t *testing.T) {
 		t.Fatalf("ASKS_ON_ANSWER was given %s", b)
 	}
 	p.send("G")
-	p.waitFor(">12-04 " + three)
+	p.waitFor(">12-04 " + three[2:])
 	p.send("s3w\r")
 	p.waitFor("1 snoozed")
 	p.send("q")
@@ -218,7 +218,7 @@ func TestQuittingWaitsForTheAnswerBeingSaved(t *testing.T) {
 	id := idOf(t, f.must("proj1", "add", "Ship it?", "--why", "the release waits"))
 	p := newPty(t, 60, 12)
 	_, done := f.watch(p)
-	p.waitFor(id)
+	p.waitFor(id[2:] + " proj1")
 	p.send("ayes\r")
 	p.waitFor("Save as the answer")
 	p.send("\r")

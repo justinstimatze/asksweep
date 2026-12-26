@@ -24,7 +24,13 @@ var version = "dev"
 
 const usage = `asks: questions for %[1]s and deferred work, one list per project
 
-  asks add "<question>" --why "<what it blocks>" [--default ANSWER] [--check KIND:ARG] [--due YYYY-MM-DD] [--hold] [--worktree NAME] [--task WS:ID]
+  asks add "<question>" --why "<what it blocks>"
+           --headline "<the decision in a few words>" --option "<label>: <what happens>" (2 to 4, the recommended one first)
+           --recommend "<why the first option>" --undo "<how a choice is undone>"
+                                       options let %[1]s answer with one key; own words are always offered.
+                                       With no good reason to prefer one: --recommend "none: <what nobody knows yet>".
+                                       --undo cannot makes the ask a held one
+                                       more flags: [--default ANSWER] [--check KIND:ARG] [--due YYYY-MM-DD] [--hold] [--worktree NAME] [--task WS:ID]
                                        ANSWER is taken if none comes by the due date (default due: 7 days out);
                                        an ask without one is never applied and shows PAST DUE until answered
                                        --task: the task in another tafereel workspace (named in the links file)
@@ -39,8 +45,11 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
   asks answer <id> "<answer>"          from any project; records %[1]s's answer and closes the ask
   asks snooze <id> <date>              put an ask off until 2027-01-15, "jan 15" or 3w: it stays open, leaves list --mine,
                                        and takes no default before then; "off" brings it back; from any project
-  asks watch                           a live view of %[1]s's open asks, to read, answer and snooze them;
+  asks watch                           a live view of %[1]s's open asks, to go through them one by one and answer;
                                        with no terminal on stdout it prints the list once
+  asks clarify <id> "<what you need to know>"
+                                       %[1]s's question back to whoever asked: the ask stays open, waits on its asker, and takes no default
+  asks reply <id> "<text>"             the asker's answer to that, which brings the ask back to %[1]s
   asks search "<words>" [--limit N]    every item, open or closed, in every project, whose text, answer, close note
                                        or comments hold most of the words; prints each with its answer (default 10)
   asks show <id> [--json]              one item whole, open or closed, from any project: the full question, --why,
@@ -104,6 +113,11 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err err
 	check := fs.String("check", "", "add, defer: KIND:ARG that settles it")
 	due := fs.String("due", "", "add: when the default is taken, YYYY-MM-DD (default: 7 days from today)")
 	def := fs.String("default", "", "add: the answer taken if none comes by the due date; without one the ask waits for an answer")
+	headline := fs.String("headline", "", "add: the decision in a few words")
+	var opts []string
+	fs.Func("option", `add: one choice, "label: what happens if it is chosen"; 2 to 4, the recommended one first`, func(v string) error { opts = append(opts, v); return nil })
+	recommend := fs.String("recommend", "", `add: why the first option is the one to take, or "none: what nobody knows yet"`)
+	undo := fs.String("undo", "", `add: how a choice is undone and what that costs, or "cannot"`)
 	when := fs.String("when", "", "defer: the event that makes the work doable")
 	days := fs.Int("days", 0, "defer: close as expired after this many days, 3..30")
 	note := fs.String("note", "", "done: what settled it")
@@ -140,7 +154,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err err
 		}
 	}
 	proj := *project
-	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "snooze" && cmd != "watch" && cmd != "show" && cmd != "search" {
+	if proj == "" && cmd != "sweep" && cmd != "inbox" && !(cmd == "list" && (*mine || *all)) && cmd != "answer" && cmd != "snooze" && cmd != "clarify" && cmd != "reply" && cmd != "watch" && cmd != "show" && cmd != "search" {
 		if proj, err = c.projectHere(); err != nil {
 			return "", err
 		}
@@ -193,7 +207,15 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err err
 				return "", err
 			}
 		}
-		return saveSpool(w.add(proj, *worktree, pos[0], *why, *check, *due, *def, *blocks, *hold))
+		choose, err := choices(*headline, opts, *recommend, *undo, *def)
+		if err != nil {
+			return "", err
+		}
+		out, err := saveSpool(w.add(proj, *worktree, pos[0], *why, *check, *due, *def, *blocks, *hold || cannotUndo(*undo), choose))
+		if err == nil && len(opts) == 0 {
+			out += "no options: " + c.person + " has to type the answer. Next time add --headline, 2 to 4 --option, --recommend and --undo (asks -h)\n"
+		}
+		return out, err
 	case "defer":
 		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
 			return "", errors.New(`defer takes one piece of work: asks defer "<work>" --when "<event>" --days 14`)
@@ -239,6 +261,14 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err err
 			return "", errors.New(`answer takes an id and the answer: asks answer A-17 "yes"`)
 		}
 		return saveSpool(w.answer(pos[0], pos[1]))
+	case "clarify", "reply":
+		if len(pos) != 2 || strings.TrimSpace(pos[1]) == "" {
+			return "", fmt.Errorf(`%[1]s takes an id and the text: asks %[1]s A-17 "<text>"`, cmd)
+		}
+		if cmd == "reply" {
+			return saveSpool(w.reply(pos[0], pos[1]))
+		}
+		return saveSpool(w.clarify(pos[0], pos[1]))
 	case "snooze":
 		if len(pos) < 2 {
 			return "", errors.New(`snooze takes an id and a date: asks snooze A-17 2027-01-15 (or "jan 15", 3w, off)`)

@@ -57,7 +57,7 @@ func isNumber(w string) bool {
 // haystack is every text an item carries: the question or work, why, the
 // default, each answer, the close note and every comment.
 func haystack(t task) []string {
-	parts := []string{t.Title, t.sec("spec"), t.sec("why"), t.sec("default"), t.sec("when")}
+	parts := []string{t.Title, t.sec("headline"), t.sec("spec"), t.sec("options"), t.sec("why"), t.sec("default"), t.sec("when")}
 	for _, q := range t.Questions {
 		parts = append(parts, q.Text)
 		if q.Answer != nil {

@@ -130,7 +130,7 @@ func (w *ws) inbox(owner, fallback string) (string, error) {
 		}
 		q := fmt.Sprintf("Reply to %s's %s on %s: %q (#%d)", c.Author, kind, name, c.Title, c.Number)
 		why := fmt.Sprintf("[outside] %s is waiting on a reply: %s. Closes by itself once %s comments there or it is closed.", c.Author, c.URL, owner)
-		res2, err := w.add(proj, "", q, why, spec, w.c.today.AddDate(0, 0, 7).Format(time.DateOnly), "", "", true)
+		res2, err := w.add(proj, "", q, why, spec, w.c.today.AddDate(0, 0, 7).Format(time.DateOnly), "", "", true, nil)
 		if err != nil {
 			return b.String(), err
 		}

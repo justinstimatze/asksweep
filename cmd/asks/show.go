@@ -25,7 +25,12 @@ type item struct {
 	RaisedBy string    `json:"raised_by"`
 	RaisedAt string    `json:"raised_at"`
 	Text     string    `json:"text"`
+	Headline string    `json:"headline,omitempty"`
 	Why      string    `json:"why,omitempty"`
+	Options  []option  `json:"options,omitempty"`
+	Advice   string    `json:"recommend,omitempty"`
+	Undo     string    `json:"undo,omitempty"`
+	Clarify  string    `json:"needs_context,omitempty"`
 	Default  string    `json:"default,omitempty"`
 	Due      string    `json:"due,omitempty"`
 	PastDue  bool      `json:"past_due,omitempty"`
@@ -44,7 +49,8 @@ func (w *ws) item(t task) item {
 	it := item{ID: shortID(t.ID), Status: t.Status, Project: projectOf(t), Worktree: t.worktree(),
 		RaisedBy: t.FiledBy, // An item imported from an older list keeps its first date in since.
 		RaisedAt: cmp.Or(t.sec("since"), time.Unix(t.filedAt(), 0).Format(time.RFC3339)),
-		Text:     t.sec("spec"), Why: t.sec("why"), Default: t.sec("default"), Due: t.due(),
+		Headline: t.sec("headline"), Options: t.options(), Advice: t.sec("recommend"), Undo: t.sec("undo"),
+		Text: t.sec("spec"), Why: t.sec("why"), Default: t.sec("default"), Due: t.due(),
 		PastDue: t.open() && t.due() != "" && t.due() < w.c.today.Format(time.DateOnly),
 		Hold:    t.held(), When: t.sec("when"), Check: t.sec("check"), Task: t.blocks(), Closed: t.Closed, Comments: t.Comments}
 	if d, _ := strconv.Atoi(t.sec("days")); d > 0 && t.open() {
@@ -52,6 +58,9 @@ func (w *ws) item(t task) item {
 	}
 	if t.open() && w.snoozed(t) {
 		it.Snoozed = t.snoozeDate()
+	}
+	if t.open() {
+		it.Clarify = w.clarifying(t)
 	}
 	for _, q := range t.Questions {
 		if q.To == w.c.person && q.Answer != nil {
@@ -80,7 +89,16 @@ func (w *ws) text(t task) string {
 			fmt.Fprintf(&b, "%s: %s\n", name, v)
 		}
 	}
+	field("headline", it.Headline)
 	field("why", it.Why)
+	for i, o := range it.Options {
+		field(fmt.Sprintf("option %d", i+1), o.Label+": "+o.Effect)
+	}
+	field("option 1 is recommended", it.Advice)
+	field("undo", it.Undo)
+	if it.Clarify != "" {
+		field(w.c.person+" needs to know", it.Clarify+"\nanswer it with: asks reply "+it.ID+` "<text>"`)
+	}
 	field("default", it.Default)
 	field("due", it.Due)
 	field("snoozed until", it.Snoozed)

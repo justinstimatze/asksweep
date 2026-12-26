@@ -103,7 +103,9 @@ Then tell the agent when to use it, in `~/.claude/CLAUDE.md`:
 ```markdown
 - Record any question that needs my decision, and any work you defer that has no other home,
   with `asks` before you raise it in chat. A decision: `asks add "<question>" --why "<what it
-  unblocks>"`. Deferred work: `asks defer "<work>" --when "<the event that makes it doable>"`
+  unblocks>"` with `--headline`, 2 to 4 `--option "<label>: <what happens>"`, `--recommend` and
+  `--undo`, so I can answer with one key. When an ask says it waits on its asker, answer my question
+  with `asks reply <id> "<text>"`. Deferred work: `asks defer "<work>" --when "<the event that makes it doable>"`
   with `--check KIND:ARG` or `--days 3..30`. `asks -h` lists the check kinds. Close what you
   settle with `asks done <id>` (loose ends) or `asks drop <id> "<why>"`. When I answer an ask in
   chat, run `asks answer <id> "<my answer>"`. Before asking, run `asks search "<words>"`.
@@ -120,35 +122,94 @@ tafereel binary):
 ## Watching: `asks watch`
 
 `asks watch` keeps every open ask for you, from all projects, in one terminal pane, and takes your
-answers there. It is made for a small tmux pane (60 columns by 12 lines; it works at 30 by 5):
+answers there. It is made for a small tmux pane (61 columns by 12 lines; it works at 30 by 5):
 
 ```
 NEEDS YOU  12 open, 2 overdue · read 14:02
->late  A-2314 harbor     Postgres or SQLite for the job queu…
- late  A-2290 site-tools Drop Node 20 support?
- today A-2301 lantern    Publish the beta notes today?
- 01-05 A-2307 orchard    Which irrigation plan?
-+8 more ↑0 ↓8 · enter open · a answer · s snooze · q quit
+>late  2314 harbor: Job queue on the small box
+ late  2320 · Keep finished queue rows
+ today 2301 lantern: Beta notes and the audio fault
+ 01-05 2307 orchard: Which irrigation plan for the south fie…
++8 more ↑0 ↓8 · enter review · a answer · s snooze · ? keys
 ```
 
-Overdue asks come first, then by due date, then those with none.
+Overdue asks and those due today come first. After that, asks of one project follow each other
+(only the first names it), and related ones are neighbours.
 
-| key                | what it does                                                                  |
-| ------------------ | ----------------------------------------------------------------------------- |
-| up, down, `k`, `j` | select an ask; in an open one, scroll                                         |
-| Enter              | open the ask whole; Esc goes back                                             |
-| `a`                | answer the selected ask                                                       |
-| `2314 yes`         | answer A-2314 from the list (`A-2314 yes` works too); an id alone opens it    |
-| `s`                | snooze it until a date: `2027-01-15`, `jan 15`, `3w`                          |
-| `r`                | read again now                                                                |
-| `q`, Ctrl-C        | quit, once an answer being saved is saved                                     |
+Enter opens the review at the selected ask: one ask at a time, whole. A number answers it and opens
+the next one.
 
-An answer is saved only after a second Enter, on a screen that names the ask and shows your words. It
-goes to the ask named there, whatever has moved in the list since.
+```
+1/12 harbor A-2314 · late 12-20 · asked 12-17
+Job queue on the small box
+Postgres or SQLite for the job queue? Today one process
+writes. The nightly import will be a second writer.
+Why: the release; the schema waits on it
+Undo: a day's work to move later
+1 SQLite (recommended)
+  one file to back up; the import blocks it for up to 4 s
+2 Postgres
+  no blocking; one more service to run and update
+Recommended: one box and one import a night
+1-2 choose · a words · m ask more · s snooze · ? keys
+```
 
-The list is read again every minute and after each answer. When a read fails or the workspace
+| key              | what it does                                                                    |
+| ---------------- | ------------------------------------------------------------------------------- |
+| Enter            | from the list: review from the selected ask                                     |
+| `1` to `5`       | in the review: choose, and go on to the next ask                                |
+| `a`              | answer in your own words; in the review, `1 but after Friday` adds to choice 1  |
+| `m`              | ask for more: your question goes to whoever asked, and the ask waits for them   |
+| `s`              | snooze it: `2027-01-15`, `jan 15`, `3w`, or Enter alone for tomorrow            |
+| `u`              | undo the last thing not saved yet, then the one before it                       |
+| right, left      | in the review: skip, go back                                                    |
+| up, down, space  | select an ask; in the review, scroll                                            |
+| `2314 yes`       | from the list: answer A-2314; an id alone opens it                              |
+| `r`              | read again now                                                                  |
+| Esc, `q`         | back to the list; `q` in the list quits, once your answers are saved            |
+| `?`              | every key                                                                       |
+
+What you decide in the review is saved two minutes later, or when you quit or the pane is closed;
+until then `u` takes it back. An ask filed with `--hold` also shows your answer and waits for Enter,
+and its choices count only once all of its text has been on the screen. For other asks a choice
+counts once what it does has been on the screen. Pasted text and a key held down choose nothing. An
+answer typed from the list is saved after a second Enter, on a screen that names the ask.
+
+An ask filed without options shows its whole question. It offers yes and no only when it is plainly
+a yes/no question, and its default, if it has one, as a choice.
+
+The list is read again every minute and after each save. When a read fails or the workspace
 remote can't be reached, the list stays and its first line says NOT UPDATED. With no terminal on
 stdin or stdout, `asks watch` prints the list once and exits.
+
+### Asking so it can be answered with one key
+
+```
+asks add "Postgres or SQLite for the job queue? Today one process writes. The nightly import will be a second writer." \
+  --why "the release; the schema waits on it" \
+  --headline "Job queue on the small box" \
+  --option "SQLite: one file to back up; the import blocks it for up to 4 s" \
+  --option "Postgres: no blocking; one more service to run and update" \
+  --recommend "one box and one import a night" \
+  --undo "a day's work to move later"
+```
+
+Give 2 to 4 options, each a label, a colon and what happens if it is chosen, the recommended one
+first. `--recommend` says why; when nothing speaks for one of them, write `--recommend "none: <what
+nobody knows yet>"`. `--undo cannot` makes the ask a held one. A `--default` must then be one of the
+labels. Options without a consequence, with an empty label such as "it depends", or that repeat each
+other are refused. The answer is saved as the label and its consequence.
+
+The headline, options, recommendation and undo are sections of their own on the item. An `asks` from
+before them passes over them and shows the question, why and default as it always did.
+
+### Asking for more
+
+`m`, or `asks clarify A-17 "<what you need to know>"`, leaves the ask open and marks it as waiting on
+its asker. It moves to the end of the list, its default is not taken, and the next session in its
+project is told. `asks reply A-17 "<text>"` answers it and brings the ask back, with both shown under
+the question. To tell running sessions at once, set `ASKS_ON_CLARIFY` to a command: it gets the same
+JSON as `ASKS_ON_ANSWER` below, with your question in `needs_context`.
 
 ### Snoozing
 
@@ -265,6 +326,7 @@ ASKS_GROUPS=work
 | `ASKS_GROUPS`   | unset                                | comma-separated directories under the root that hold projects  |
 | `ASKS_LINKS`    | `~/.config/tafereel/asks/links`      | other tafereel workspaces `--task` can post answers to         |
 | `ASKS_ON_ANSWER` | unset                               | a command run after each answer, given the ask as JSON (see above) |
+| `ASKS_ON_CLARIFY` | unset                              | the same, after each question back to an asker                |
 
 A write that can't reach the workspace remote is spooled under `ASKS_STATE` and replayed by the
 next write or sweep; `asks doctor` syncs the clone and replays the spool by hand.

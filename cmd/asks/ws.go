@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -388,7 +389,7 @@ func (w *ws) setFields(id string, fields map[string]string) error {
 	return nil
 }
 
-func (w *ws) add(proj, worktree, q, why, check, due, def, blocks string, hold bool) (string, error) {
+func (w *ws) add(proj, worktree, q, why, check, due, def, blocks string, hold bool, choose map[string]string) (string, error) {
 	held := ""
 	if hold {
 		held = "1"
@@ -402,7 +403,9 @@ func (w *ws) add(proj, worktree, q, why, check, due, def, blocks string, hold bo
 				"if one answers this, drop the new ask with asks drop <id> \"answered in <A-n>\"\n"
 		}
 	}
-	id, err := w.file(proj, "a", map[string]string{"spec": q, "why": why, "check": check, "default": def, "project": proj},
+	secs := map[string]string{"spec": q, "why": why, "check": check, "default": def, "project": proj}
+	maps.Copy(secs, choose)
+	id, err := w.file(proj, "a", secs,
 		map[string]string{"due": due, "worktree": worktree, "hold": held, "blocks": blocks})
 	if err != nil {
 		return prior, err // printed even when the add is spooled
@@ -717,11 +720,12 @@ func (w *ws) sweep(local bool) (string, error) {
 	}
 	// An ask past its due date takes the default it was filed with. Asks with
 	// no default stay open. A snoozed ask keeps the whole of the day it comes
-	// back, so the person sees it before its default applies.
+	// back, so the person sees it before its default applies. An ask the person
+	// wants to know more about is not taken by default either.
 	defaulted := 0
 	today := w.c.today.Format(time.DateOnly)
 	for _, t := range tasks {
-		if !t.open() || byCheck[t.ID] || t.held() || t.ID[0] != 'a' || strings.TrimSpace(t.sec("default")) == "" || t.due() == "" || t.due() >= today || t.snoozeDate() >= today {
+		if !t.open() || byCheck[t.ID] || t.held() || t.needsContext() || t.ID[0] != 'a' || strings.TrimSpace(t.sec("default")) == "" || t.due() == "" || t.due() >= today || t.snoozeDate() >= today {
 			continue
 		}
 		if err := w.applyDefault(t); err != nil {
@@ -795,6 +799,9 @@ func (w *ws) dueNote(t task) string {
 	d := t.due()
 	if w.snoozed(t) {
 		return " · snoozed until " + t.snoozeDate()
+	}
+	if q := w.clarifying(t); q != "" {
+		return " · WAITS ON ITS ASKER: " + oneLine(q)
 	}
 	if d == "" {
 		return ""

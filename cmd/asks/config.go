@@ -14,9 +14,9 @@ import (
 )
 
 type cfg struct {
-	tafereel, clone, keys, person, agent, root, state, links, onAnswer string
-	groups                                                             []string
-	today                                                              time.Time
+	tafereel, clone, keys, person, agent, root, state, links, onAnswer, onClarify string
+	groups                                                                        []string
+	today                                                                         time.Time
 }
 
 func config() cfg {
@@ -40,8 +40,8 @@ func config() cfg {
 		root:     env("ASKS_ROOT", ""),
 		state:    env("ASKS_STATE", filepath.Join(home, ".local/state/asks")),
 		links:    env("ASKS_LINKS", filepath.Join(home, ".config/tafereel/asks/links")),
-		onAnswer: env("ASKS_ON_ANSWER", ""),
-		today:    today(),
+		onAnswer: env("ASKS_ON_ANSWER", ""), onClarify: env("ASKS_ON_CLARIFY", ""),
+		today: today(),
 	}
 	for _, g := range strings.Split(env("ASKS_GROUPS", ""), ",") {
 		if g = strings.TrimSpace(g); g != "" {
@@ -63,7 +63,7 @@ func today() time.Time {
 // configKeys are the settings the config file may hold; the environment
 // overrides each one.
 var configKeys = []string{"ASKS_TAFEREEL", "ASKS_CLONE", "ASKS_KEYS", "ASKS_PERSON", "ASKS_AGENT", "ASKS_ROOT",
-	"ASKS_GROUPS", "ASKS_STATE", "ASKS_LINKS", "ASKS_ON_ANSWER"}
+	"ASKS_GROUPS", "ASKS_STATE", "ASKS_LINKS", "ASKS_ON_ANSWER", "ASKS_ON_CLARIFY"}
 
 // configPath is $ASKS_CONFIG, else $XDG_CONFIG_HOME/asks/config, else
 // ~/.config/asks/config.

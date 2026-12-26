@@ -47,21 +47,37 @@ func (w *ws) snapshot() (snapshot, error) {
 		return n, err
 	}
 	w.byUrgency(tasks)
+	var asker []entry
 	for _, t := range tasks {
 		if !t.open() || t.ID[0] != 'a' {
 			continue
 		}
 		it := w.item(t)
-		e := entry{id: it.ID, project: cleanLine(it.Project), due: cleanLine(it.Due), text: cleanLine(it.Text), snoozed: it.Snoozed, body: clean(w.text(t))}
+		e := entry{id: it.ID, project: cleanLine(it.Project), due: cleanLine(it.Due), text: cleanLine(it.Text), snoozed: it.Snoozed,
+			why: cleanLine(it.Why), undo: cleanLine(it.Undo), advice: cleanLine(it.Advice), def: cleanLine(it.Default),
+			headline: cleanLine(it.Headline), hold: it.Hold, clarify: cleanLine(it.Clarify), asked: day(t.filedAt()), from: cleanLine(it.Project)}
+		if it.Worktree != "" {
+			e.from += "/" + cleanLine(it.Worktree)
+		}
+		if by, _, _ := strings.Cut(it.RaisedBy, "@"); by != "asks" {
+			e.from += " by " + cleanLine(by) // another machine's writer
+		}
+		e.opts = offered(it.Options, e.text, e.def)
+		for _, c := range it.Comments {
+			e.notes = append(e.notes, day(c.At)[5:]+" "+cleanLine(c.Text))
+		}
 		n.open[e.id] = e
 		switch {
 		case !w.waiting(t):
 		case e.snoozed != "":
 			n.snoozed++
+		case e.clarify != "":
+			asker = append(asker, e)
 		default:
 			n.list = append(n.list, e)
 		}
 	}
+	n.list = append(inTurn(n.list, n.today), asker...)
 	n.spool = w.spoolLen()
 	return n, nil
 }
@@ -88,14 +104,16 @@ func (w *ws) watch() (string, error) {
 
 // String is the whole list as plain lines, uncut.
 func (n snapshot) String() string {
-	s := newScreen(1<<16, len(n.list)+6) // room for every ask
+	s := newScreen(1<<16, 24)
 	s.update(n)
 	var b strings.Builder
-	for i, l := range s.render()[:max(2, len(n.list)+1)] {
-		if i > 0 && len(n.list) > 0 {
-			l.text = l.text[1:] // the selection mark
-		}
-		b.WriteString(strings.TrimRight(l.text, " ") + "\n")
+	b.WriteString(s.header().text + "\n")
+	if len(n.list) == 0 {
+		b.WriteString("Nothing is waiting on you.\n")
+	}
+	for _, e := range n.list {
+		due, _ := when(e, n.today)
+		fmt.Fprintf(&b, "%s %s %s %s\n", due, e.id, e.project, e.title())
 	}
 	if n.note != "" {
 		b.WriteString(cleanLine(n.note) + "\n")
@@ -201,26 +219,70 @@ func (w *ws) watchLoop(in, out *os.File) (string, error) {
 	// stopping between them would record it and not close the ask. Asked a
 	// second time, it does not wait.
 	quitting := false
+	var last, failed []string // what was saved on the way out, and what was not
 	leave := func() bool {
-		if s.saving == "" || quitting {
+		if s.saving == "" && len(s.unsent) == 0 || quitting {
 			return true
 		}
 		quitting = true
-		s.say("saving "+s.saving+", then quitting", false)
+		s.say("saving your answers, then quitting", false)
 		return false
+	}
+	// left is what watchLoop returns: outcomes, and what was not saved.
+	left := func() (string, error) {
+		lost := failed
+		if s.saving != "" {
+			lost = append(lost, s.saving)
+		}
+		for _, u := range s.unsent {
+			lost = append(lost, u.id)
+		}
+		if len(lost) > 0 {
+			return strings.Join(last, ""), fmt.Errorf("NOT saved: %s", strings.Join(lost, ", "))
+		}
+		return strings.Join(last, ""), nil
+	}
+	start := func(a action) {
+		spawn(func() {
+			out, err := dispatch(here().c, a.do, []string{"--", a.id, a.text}, true)
+			writes <- write{a, out, err}
+		})
 	}
 	var escape <-chan time.Time
 	for {
+		s.now = time.Now()
+		if quitting {
+			for i := range s.unsent {
+				s.unsent[i].at = s.now
+			}
+			if s.saving == "" && len(s.unsent) == 0 {
+				return left()
+			}
+		}
+		if a := s.next(); a.do != "" {
+			start(a)
+		}
 		draw(out, s)
+		var due <-chan time.Time
+		if s.saving == "" && len(s.unsent) > 0 {
+			at := s.unsent[0].at
+			for _, u := range s.unsent {
+				if u.at.Before(at) {
+					at = u.at
+				}
+			}
+			due = time.After(time.Until(at))
+		}
 		var keys []key
 		select {
+		case <-due:
 		case p := <-panics:
 			panic(p)
 		case b, ok := <-input:
 			if !ok { // the terminal is gone
 				input = nil
-				if leave() {
-					return "", nil
+				if !quitting && leave() {
+					return left()
 				}
 				break
 			}
@@ -234,8 +296,11 @@ func (w *ws) watchLoop(in, out *os.File) (string, error) {
 		case sig := <-signals:
 			if sig == syscall.SIGWINCH {
 				s.w, s.h = size()
+			} else if sig == syscall.SIGHUP && quitting {
+				// A closing terminal can send this twice, and what is
+				// unsaved still has to be saved.
 			} else if leave() {
-				return "", nil
+				return left()
 			}
 		case <-tick.C:
 			if inFlight {
@@ -260,34 +325,34 @@ func (w *ws) watchLoop(in, out *os.File) (string, error) {
 			}
 			s.update(r.snap)
 		case r := <-writes:
+			s.saved(r.a, r.out, r.err)
 			if quitting {
 				if r.err != nil {
-					return "", fmt.Errorf("%s not saved: %s", r.a.id, clean(r.err.Error()))
+					failed = append(failed, r.a.id+" ("+clean(r.err.Error())+")")
 				}
-				return clean(r.out), nil
+				last = append(last, clean(r.out))
+				break
 			}
-			s.saved(r.a, r.out, r.err)
 			refresh()
 		}
+		s.now = time.Now()
 		for _, k := range keys {
-			was := s.mode
+			was, on := s.mode, s.target.id
 			a := s.key(k)
 			switch a.do {
+			case "":
 			case "quit":
 				if leave() {
-					return "", nil
+					return left()
 				}
 			case "refresh":
 				refresh()
-			case "answer", "snooze":
-				spawn(func() {
-					out, err := dispatch(here().c, a.do, []string{"--", a.id, a.text}, true)
-					writes <- write{a, out, err}
-				})
+			default:
+				start(a)
 			}
-			// The Enter that saves must come after the confirmation is
-			// drawn, not from keys already typed ahead of it.
-			if s.mode == inConfirm && was != inConfirm {
+			// The key that saves or chooses must come after the confirmation
+			// or the question is drawn, not from keys already typed ahead.
+			if s.mode == inConfirm && was != inConfirm || s.mode == inReview && (was != inReview || s.target.id != on) {
 				break
 			}
 		}
@@ -316,7 +381,7 @@ type decoder struct {
 }
 
 var escKeys = map[string]string{"[A": "up", "OA": "up", "[B": "down", "OB": "down", "[5~": "pgup", "[6~": "pgdn",
-	"[H": "home", "OH": "home", "[1~": "home", "[F": "end", "OF": "end", "[4~": "end"}
+	"[C": "right", "OC": "right", "[D": "left", "OD": "left", "[H": "home", "OH": "home", "[1~": "home", "[F": "end", "OF": "end", "[4~": "end"}
 
 func (d *decoder) feed(b []byte) []key {
 	b = append(d.rest, b...)
