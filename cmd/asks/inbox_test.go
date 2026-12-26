@@ -91,6 +91,25 @@ func TestInboxFilesEachUnansweredOutsideItemOnceAndTheSweepClosesItOnReply(t *te
 	}
 }
 
+func TestInboxLeavesADroppedItemClosedUntilSomethingNewHappens(t *testing.T) {
+	f := newFixture(t)
+	g := newFakeGH(t, f)
+	hit := func(updated string) string {
+		return `[{"author":{"login":"alice"},"number":5,"title":"crash","url":"u","updatedAt":"` + updated + `","repository":{"name":"proj1","nameWithOwner":"o/proj1"}}]`
+	}
+	g.issue("o/proj1", "5", "open", "0", "")
+	g.search(hit("2020-01-01T00:00:00Z"))
+	f.must("proj1", "inbox", "--owner", "o")
+	f.must("proj1", "drop", "A-1", "not replying")
+	if out := f.must("proj1", "inbox", "--owner", "o"); !strings.Contains(out, "0 filed now") {
+		t.Fatalf("a dropped item was filed again: %s", out)
+	}
+	g.search(hit("2099-01-01T00:00:00Z"))
+	if out := f.must("proj1", "inbox", "--owner", "o"); !strings.Contains(out, "1 filed now") {
+		t.Fatalf("new activity did not bring it back: %s", out)
+	}
+}
+
 func TestInboxWithoutOwnerIsRefused(t *testing.T) {
 	f := newFixture(t)
 	f.refused("proj1", "inbox needs --owner", "inbox")

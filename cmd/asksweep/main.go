@@ -13,6 +13,7 @@ package main
 
 import (
 	chk "github.com/justinstimatze/asksweep/internal/checks"
+	"github.com/justinstimatze/asksweep/internal/term"
 	ver "github.com/justinstimatze/asksweep/internal/version"
 
 	"bufio"
@@ -212,10 +213,10 @@ func sweep(file, cacheFile string, dry, hook bool, perCheck, budget, netTTL time
 	fmt.Printf("open-asks sweep (%s): %s %d, still open %d (%d skipped, network check ran <%s ago), check errors %d, stale %d, unchecked %d\n",
 		file, verb, len(removed), nOpen+nCached, nCached, netTTL, len(errs), len(stale), unchecked)
 	for _, c := range removed {
-		fmt.Printf("  %s: %s\n      settled by: %s\n", verb, short(c.line), c.cmd)
+		fmt.Printf("  %s: %s\n      settled by: %s\n", verb, short(c.line), term.Clean(c.cmd))
 	}
 	for _, c := range errs {
-		fmt.Printf("  check error (%s): %s\n      check: %s\n", c.detail, short(c.line), c.cmd)
+		fmt.Printf("  check error (%s): %s\n      check: %s\n", term.Clean(c.detail), short(c.line), term.Clean(c.cmd))
 	}
 	for _, l := range stale {
 		fmt.Printf("  stale (past expiry, re-raise or delete): %s\n", short(l))
@@ -331,7 +332,7 @@ func saveCache(path string, m map[string]cacheEntry) {
 }
 
 func short(l string) string {
-	l = strings.TrimSpace(settledRe.ReplaceAllString(l, ""))
+	l = strings.TrimSpace(term.Clean(settledRe.ReplaceAllString(l, "")))
 	if r := []rune(l); len(r) > 140 {
 		return string(r[:140]) + "…"
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -24,7 +23,7 @@ func (w *ws) reachable() error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", w.c.clone, "ls-remote", "--exit-code", "origin", "refs/tafereel/policy*")
+	cmd := childCtx(ctx, "git", "-C", w.c.clone, "ls-remote", "--exit-code", "origin", "refs/tafereel/policy*")
 	cmd.WaitDelay = 100 * time.Millisecond
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {

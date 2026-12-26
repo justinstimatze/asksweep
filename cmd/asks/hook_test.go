@@ -16,3 +16,12 @@ func TestHookDoesNotWaitForInputThatNeverComes(t *testing.T) {
 		t.Fatalf("got %q", cwd)
 	}
 }
+
+func TestHookOutputCarriesNoEscapeSequences(t *testing.T) {
+	f := newFixture(t)
+	f.must("proj1", "add", "Ship \x1b]0;pwned\x07\x1b[31mred?", "--why", "w", "--hold")
+	out := f.must("proj1", "hook")
+	if !strings.Contains(out, "Ship red?") || strings.ContainsRune(out, 0x1b) {
+		t.Fatalf("got %q", out)
+	}
+}

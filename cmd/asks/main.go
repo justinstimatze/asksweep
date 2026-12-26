@@ -87,7 +87,8 @@ func main() {
 		return
 	}
 	if os.Args[1] == "hook" {
-		fmt.Print((&ws{c: config()}).hook(os.Stdin))
+		defer func() { _ = recover() }() // a failure must not greet every session
+		fmt.Print(clean((&ws{c: config()}).hook(os.Stdin)))
 		return
 	}
 	if os.Args[1] == "hook-ask" {
@@ -99,7 +100,7 @@ func main() {
 	}
 	if os.Args[1] == "hook-answer" {
 		defer func() { _ = recover() }() // a failure must not block the prompt
-		fmt.Print((&ws{c: config()}).hookAnswer(os.Stdin))
+		fmt.Print(clean((&ws{c: config()}).hookAnswer(os.Stdin)))
 		return
 	}
 	out, err := dispatch(config(), os.Args[1], os.Args[2:], true)

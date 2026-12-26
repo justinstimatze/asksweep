@@ -259,7 +259,8 @@ func TestClosingTheTerminalOfAShellSavesTheAnswer(t *testing.T) {
 			saved = strings.Contains(out, "answer: yes") && strings.Contains(out, "· closed")
 		}
 		if !saved {
-			t.Fatalf("try %d: closing the terminal lost the answer", i)
+			left, _ := exec.Command("find", f.dir, "-name", "spool.jsonl", "-size", "+0", "-exec", "cat", "{}", "+").Output()
+			t.Fatalf("try %d: closing the terminal lost the answer; waiting to be written: %s\n%s", i, left, f.must("proj1", "show", id))
 		}
 	}
 }

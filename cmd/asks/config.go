@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -123,7 +122,7 @@ var projectRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 // mainRepo is the main checkout of the repository the working directory is
 // in, so every worktree of one repository resolves to the same project.
 func mainRepo() (string, bool) {
-	out, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	out, err := child("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
 		return "", false
 	}
@@ -182,11 +181,11 @@ func (c cfg) worktreeHere() string {
 	if !ok {
 		return ""
 	}
-	list, err := exec.Command("git", "worktree", "list", "--porcelain").Output()
+	list, err := child("git", "worktree", "list", "--porcelain").Output()
 	if err != nil || strings.Count(string(list), "\nworktree ")+1 < 2 {
 		return ""
 	}
-	top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	top, err := child("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return ""
 	}
@@ -252,13 +251,13 @@ func (l link) comment(tf, task, text string) error {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "TAFEREEL_") })
 	if strings.HasPrefix(l.at, "https://") {
 		where = "-clone"
-		tok, err := exec.Command("gh", "auth", "token").Output()
+		tok, err := child("gh", "auth", "token").Output()
 		if err != nil {
 			return fmt.Errorf("no GitHub token: %w", err)
 		}
 		env = append(env, "TAFEREEL_GITHUB_TOKEN="+strings.TrimSpace(string(tok)))
 	}
-	cmd := exec.Command(tf, "comment", where, l.at, "-as", l.as, "-key", l.key, "-roots", l.roots, "-task", task, "-text", text)
+	cmd := child(tf, "comment", where, l.at, "-as", l.as, "-key", l.key, "-roots", l.roots, "-task", task, "-text", text)
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {

@@ -13,7 +13,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -154,8 +153,8 @@ func (t task) lastAnswer() string {
 	return ""
 }
 
-// apart runs tafereel in a session of its own, so the hangup a closing
-// terminal sends to everything on it can't stop a write halfway.
+// apart runs every program asks starts in a session of its own, so the hangup
+// a closing terminal sends to everything on it can't stop a write halfway.
 var apart bool
 
 // tf runs one tafereel verb on the workspace as agent. "asks" stands for this
@@ -167,15 +166,12 @@ func (w *ws) tf(verb, agent string, args ...string) ([]byte, error) {
 	}
 	argv := append([]string{verb, "-repo", w.c.clone, "-roots", filepath.Join(w.c.keys, "roots"),
 		"-as", agent + "@" + w.c.person, "-key", filepath.Join(w.c.keys, agent+".key")}, args...)
-	cmd := exec.Command(w.c.tafereel, argv...)
+	cmd := child(w.c.tafereel, argv...)
 	if w.ctx != nil {
 		// Bounded: kill the call when the context ends, and stop waiting
 		// on pipes its children may still hold.
-		cmd = exec.CommandContext(w.ctx, w.c.tafereel, argv...)
+		cmd = childCtx(w.ctx, w.c.tafereel, argv...)
 		cmd.WaitDelay = 100 * time.Millisecond
-	}
-	if apart {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
 	// A session's TAFEREEL_* settings (its clone, agent or token) are for
 	// its own workspace; asks names its own on the command line.
@@ -259,7 +255,7 @@ func (w *ws) exportLocalCached() ([]task, error) {
 // and the modification time of each root key. ok is false when git cannot
 // list the refs, and the caller then exports without the cache.
 func (w *ws) exportKey() (string, bool) {
-	out, err := exec.Command("git", "-C", w.c.clone, "for-each-ref", "--format=%(objectname) %(refname)").Output()
+	out, err := child("git", "-C", w.c.clone, "for-each-ref", "--format=%(objectname) %(refname)").Output()
 	if err != nil {
 		return "", false
 	}
@@ -468,7 +464,7 @@ func (w *ws) find(id string) (task, error) {
 }
 
 func (w *ws) origin() string {
-	if out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output(); err == nil {
+	if out, err := child("git", "rev-parse", "--show-toplevel").Output(); err == nil {
 		return strings.TrimSpace(string(out))
 	}
 	d, _ := os.Getwd()
@@ -787,7 +783,7 @@ func (w *ws) sweep(local bool) (string, error) {
 	// each read opening thousands of files. The sweep is the routine job, so
 	// it keeps the clone packed. Best-effort: a failure here is not a sweep
 	// failure.
-	_ = exec.Command("git", "-C", w.c.clone, "gc", "--auto", "--quiet").Run()
+	_ = child("git", "-C", w.c.clone, "gc", "--auto", "--quiet").Run()
 	expired := strings.Fields(string(out))
 	for _, id := range expired {
 		fmt.Fprintf(&b, "expired %s\n", shortID(id))
@@ -818,11 +814,11 @@ var headRe = regexp.MustCompile(`refs/tafereel/head/[al]-([0-9]+)$`)
 
 // highest is the largest a-/l- number reserved here or on the remote.
 func (w *ws) highest() (int, error) {
-	remote, err := exec.Command("git", "-C", w.c.clone, "ls-remote", "origin", "refs/tafereel/head/*").CombinedOutput()
+	remote, err := child("git", "-C", w.c.clone, "ls-remote", "origin", "refs/tafereel/head/*").CombinedOutput()
 	if err != nil {
 		return 0, errDown{msg: firstLine(string(remote))}
 	}
-	local, _ := exec.Command("git", "-C", w.c.clone, "for-each-ref", "--format=%(refname)", "refs/tafereel/head/").Output()
+	local, _ := child("git", "-C", w.c.clone, "for-each-ref", "--format=%(refname)", "refs/tafereel/head/").Output()
 	n := 0
 	for _, l := range strings.Split(string(remote)+"\n"+string(local), "\n") {
 		if m := headRe.FindStringSubmatch(strings.TrimSpace(l)); m != nil {

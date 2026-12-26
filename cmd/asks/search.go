@@ -329,6 +329,6 @@ func (w *ws) hookAskText(stdin io.Reader) (out string) {
 	}
 	b.WriteString("Read each match above. If one already answers this question, act on that answer and drop the question, or ask only what it leaves open and quote it. If this is a new question, continue.\n")
 	js, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
-		"hookEventName": "PreToolUse", "additionalContext": b.String()}})
+		"hookEventName": "PreToolUse", "additionalContext": clean(b.String())}})
 	return string(js) + "\n"
 }

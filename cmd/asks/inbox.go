@@ -21,6 +21,8 @@ type candidate struct {
 	URL    string
 	Author string
 	PR     bool
+	// Updated is when anything last happened on it.
+	Updated time.Time
 }
 
 func (c candidate) check() string { return fmt.Sprintf("gh-replied:%s#%d", c.Repo, c.Number) }
@@ -31,10 +33,11 @@ type searchHit struct {
 		Login string `json:"login"`
 		IsBot bool   `json:"is_bot"`
 	} `json:"author"`
-	IsPullRequest bool   `json:"isPullRequest"`
-	Number        int    `json:"number"`
-	Title         string `json:"title"`
-	URL           string `json:"url"`
+	IsPullRequest bool      `json:"isPullRequest"`
+	Number        int       `json:"number"`
+	Title         string    `json:"title"`
+	URL           string    `json:"url"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 	Repository    struct {
 		Name          string `json:"name"`
 		NameWithOwner string `json:"nameWithOwner"`
@@ -54,7 +57,7 @@ func candidates(out []byte, owner string) ([]candidate, error) {
 		if h.Author.IsBot || strings.HasSuffix(login, "[bot]") || strings.HasPrefix(login, "app/") || strings.EqualFold(login, owner) {
 			continue
 		}
-		cs = append(cs, candidate{Repo: h.Repository.NameWithOwner, Number: h.Number, Title: h.Title, URL: h.URL, Author: login, PR: h.IsPullRequest})
+		cs = append(cs, candidate{Repo: h.Repository.NameWithOwner, Number: h.Number, Title: h.Title, URL: h.URL, Author: login, PR: h.IsPullRequest, Updated: h.UpdatedAt})
 	}
 	return cs, nil
 }
@@ -62,7 +65,8 @@ func candidates(out []byte, owner string) ([]candidate, error) {
 // inbox files an ask for each open issue or pull request on owner's
 // repositories that someone else opened and owner has not had the last word
 // on. Each ask carries a gh-replied check, so the sweep closes it once owner
-// replies or the item closes, and an item already filed is not filed again.
+// replies or the item closes, and an item already filed is not filed again. One
+// whose ask was closed comes back only after something new happens on it.
 // An item goes to the project named like its repository when that project
 // exists, else to fallback.
 func (w *ws) inbox(owner, fallback string) (string, error) {
@@ -72,7 +76,7 @@ func (w *ws) inbox(owner, fallback string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "gh", "search", "issues", "--owner", owner, "--state", "open",
-		"--limit", "500", "--json", "author,isPullRequest,number,title,url,repository").Output()
+		"--limit", "500", "--json", "author,isPullRequest,number,title,url,updatedAt,repository").Output()
 	if err != nil {
 		return "", fmt.Errorf("gh search issues: %w", err)
 	}
@@ -85,9 +89,18 @@ func (w *ws) inbox(owner, fallback string) (string, error) {
 		return "", err
 	}
 	filed := map[string]bool{}
+	settled := map[string]time.Time{} // when the last ask for it was closed
 	for _, t := range tasks {
-		if t.open() && strings.HasPrefix(t.sec("check"), "gh-replied:") {
-			filed[t.sec("check")] = true
+		spec := t.sec("check")
+		if !strings.HasPrefix(spec, "gh-replied:") {
+			continue
+		}
+		if t.open() {
+			filed[spec] = true
+		} else if t.Closed != nil {
+			if at := time.Unix(t.Closed.At, 0); at.After(settled[spec]) {
+				settled[spec] = at
+			}
 		}
 	}
 	var b strings.Builder
@@ -96,6 +109,10 @@ func (w *ws) inbox(owner, fallback string) (string, error) {
 		spec := c.check()
 		if filed[spec] {
 			waiting++
+			continue
+		}
+		// Dropped or answered here, and nothing new there since: leave it closed.
+		if at, ok := settled[spec]; ok && !c.Updated.After(at) {
 			continue
 		}
 		k, arg, err := chk.Parse(spec)

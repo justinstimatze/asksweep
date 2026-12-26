@@ -300,7 +300,8 @@ GitHub notifies you of a new issue only on a repository you watch, and many owne
 their own. `asks inbox --owner <login>` searches every repository of that login for open issues
 and pull requests opened by someone else (bots excluded) and files a held ask for each one the
 owner has not had the last word on, with a `gh-replied` check, so the sweep closes it once you
-reply there or it is closed. A second run files nothing it filed already. Each ask goes to the
+reply there or it is closed. A second run files nothing it filed already, and one you
+dropped or answered comes back only after new activity on GitHub. Each ask goes to the
 project named like its repository, or to `--project` when there is no such project:
 
     asks inbox --owner alice --project github

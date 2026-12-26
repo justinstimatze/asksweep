@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.1
+
+- `asks inbox` no longer files an issue again after you drop or answer its question, unless there is
+  new activity on it.
+- `asks hook`, `asks hook-ask`, `asks hook-answer` and `asksweep` now strip escape sequences from item
+  text, as the other commands already did.
+- Closing the terminal of `asks watch` just after answering could lose the answer, mostly on a busy
+  machine. It is now saved.
+
 ## v0.2.0
 
 - `asks done` closes loose ends only. Close a question with `asks answer`, or `asks drop` when nobody
