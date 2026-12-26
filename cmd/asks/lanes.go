@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -47,8 +48,8 @@ func (w *ws) doctor() (string, error) {
 		return "", fmt.Errorf("sync failed: %w", err)
 	}
 	n := w.spoolLen()
-	w.replay()
-	return fmt.Sprintf("ok: synced with the remote; spool %d before, %d after\n", n, w.spoolLen()), nil
+	notes := w.replay()
+	return notes + fmt.Sprintf("ok: synced with the remote; spool %d before, %d after\n", n, w.spoolLen()), nil
 }
 
 type spooled struct {
@@ -72,9 +73,31 @@ func (w *ws) spool(cmd string, args []string, proj string) error {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
+	// A second answer to one ask corrects the first, which closes it.
+	if cmd == "answer" {
+		raw, _ := os.ReadFile(w.spoolPath())
+		for l := range strings.Lines(string(raw)) {
+			var s spooled
+			if json.Unmarshal([]byte(l), &s) == nil && (s.Cmd == "answer" || s.Cmd == "change") && askID(s.Args) != "" && askID(s.Args) == askID(args) {
+				cmd = "change"
+			}
+		}
+	}
 	b, _ := json.Marshal(spooled{cmd, args, proj, time.Now().Unix()})
 	_, err = f.Write(append(b, '\n'))
 	return err
+}
+
+var queuedIDRe = regexp.MustCompile(`^[aA]-[0-9]+$`)
+
+// askID is the ask a command's arguments name first, "" when none is.
+func askID(args []string) string {
+	for _, a := range args {
+		if queuedIDRe.MatchString(a) {
+			return strings.ToUpper(a)
+		}
+	}
+	return ""
 }
 
 func (w *ws) spoolLen() int {
@@ -84,8 +107,8 @@ func (w *ws) spoolLen() int {
 
 // replay runs each spooled write once more, under the spool's lock. A write
 // that is still unreachable stays; one that ran or was refused leaves, and a
-// refusal is kept in spool.rejected with its reason. It returns what
-// ASKS_ON_ANSWER reported for the answers it sent, "" when nothing failed.
+// refusal is kept in spool.rejected with its reason. It returns the
+// refusals and what ASKS_ON_ANSWER reported, "" when nothing failed.
 func (w *ws) replay() string {
 	var notes strings.Builder
 	f, err := os.OpenFile(w.spoolPath(), os.O_RDWR, 0o600)
@@ -117,6 +140,7 @@ func (w *ws) replay() string {
 		case asDown(err, &down):
 			keep = append(keep, l)
 		default:
+			fmt.Fprintf(&notes, "NOT saved: asks %s, queued while tafereel was unreachable: %v (kept in %s)\n", strings.Join(append([]string{s.Cmd}, s.Args...), " "), err, filepath.Join(w.c.state, "spool.rejected"))
 			if r, ferr := os.OpenFile(filepath.Join(w.c.state, "spool.rejected"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); ferr == nil {
 				fmt.Fprintf(r, "%s\t%s\n", l, err)
 				r.Close()

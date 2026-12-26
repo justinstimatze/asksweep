@@ -94,6 +94,7 @@ func (w *ws) watch() (string, error) {
 	}
 	// git must fail, not ask for a password over the drawn screen.
 	_ = os.Setenv("GIT_TERMINAL_PROMPT", "0")
+	apart = true
 	last := ""
 	err := onTerminal(os.Stdin, os.Stdout, func() (err error) {
 		last, err = w.watchLoop(os.Stdin, os.Stdout)

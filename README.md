@@ -188,8 +188,8 @@ Recommended: one box and one import a night
 | `?`                         | every key                                                                      |
 
 Asks you answered stay at the end of the list as `done`, with your answer. Open one, or press `←` in the
-review, to change it, saved or not; `asks change <id> "<answer>"` does the same, and the asker is told
-both answers.
+review, to change it, saved or not; `asks change <id> "<answer>"` does the same. The agent is told the
+new answer, and `ASKS_ON_ANSWER` gets both.
 
 What you decide is saved two minutes later, or when you quit or the pane is closed; until then `u`
 takes it back. A choice counts once what it does has been on the screen. On an ask filed with

@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -185,7 +184,7 @@ func dispatch(c cfg, cmd string, args []string, spool bool) (out string, err err
 		if spool && errors.As(err, &down) {
 			sargs := args
 			if *worktree != "" { // replay runs elsewhere, where the worktree would infer differently
-				sargs = append(slices.Clone(args), "--worktree", *worktree)
+				sargs = append([]string{"--worktree", *worktree}, args...)
 			}
 			if serr := w.spool(cmd, sargs, proj); serr != nil {
 				return "", fmt.Errorf("%v; and the spool failed: %v", err, serr)

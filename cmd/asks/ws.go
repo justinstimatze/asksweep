@@ -154,6 +154,10 @@ func (t task) lastAnswer() string {
 	return ""
 }
 
+// apart runs tafereel in a session of its own, so the hangup a closing
+// terminal sends to everything on it can't stop a write halfway.
+var apart bool
+
 // tf runs one tafereel verb on the workspace as agent. "asks" stands for this
 // machine's writer, ASKS_AGENT: two machines writing as one identity fork its
 // lane, so each machine after the first has its own.
@@ -169,6 +173,9 @@ func (w *ws) tf(verb, agent string, args ...string) ([]byte, error) {
 		// on pipes its children may still hold.
 		cmd = exec.CommandContext(w.ctx, w.c.tafereel, argv...)
 		cmd.WaitDelay = 100 * time.Millisecond
+	}
+	if apart {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
 	// A session's TAFEREEL_* settings (its clone, agent or token) are for
 	// its own workspace; asks names its own on the command line.
@@ -681,9 +688,15 @@ func (w *ws) list(proj, worktree string, mine, all, defaulted, snoozed, full, as
 	return b.String(), nil
 }
 
-// waiting is whether t is an open ask the person has not answered.
+// waiting is whether t is an open ask of the person's. One with no open
+// question counts: a write that stopped halfway left it, and only an answer
+// settles it.
 func (w *ws) waiting(t task) bool {
-	return t.open() && t.ID[0] == 'a' && t.openQuestion(w.c.person) != nil
+	if !t.open() || t.ID[0] != 'a' {
+		return false
+	}
+	n := len(t.Questions)
+	return t.openQuestion(w.c.person) != nil || n == 0 || t.Questions[n-1].Answer != nil && t.Questions[n-1].To == w.c.person
 }
 
 // byUrgency sorts a real deadline first, then the oldest; a held ask past
@@ -751,7 +764,8 @@ func (w *ws) sweep(local bool) (string, error) {
 	defaulted := 0
 	today := w.c.today.Format(time.DateOnly)
 	for _, t := range tasks {
-		if !t.open() || byCheck[t.ID] || t.held() || t.needsContext() || t.ID[0] != 'a' || strings.TrimSpace(t.sec("default")) == "" || t.due() == "" || t.due() >= today || t.snoozeDate() >= today {
+		// Nor is one with an answer: a change of it stopped halfway.
+		if !t.open() || byCheck[t.ID] || t.lastAnswer() != "" || t.held() || t.needsContext() || t.ID[0] != 'a' || strings.TrimSpace(t.sec("default")) == "" || t.due() == "" || t.due() >= today || t.snoozeDate() >= today {
 			continue
 		}
 		if err := w.applyDefault(t); err != nil {

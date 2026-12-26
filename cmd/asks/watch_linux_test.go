@@ -225,3 +225,41 @@ func TestQuittingWaitsForTheAnswerBeingSaved(t *testing.T) {
 		t.Fatalf("quitting lost the answer: %s", out)
 	}
 }
+
+// A shell passes the hangup of its terminal on to what it runs, so the watch
+// and the tafereel saving for it can each get one, at any moment.
+func TestClosingTheTerminalOfAShellSavesTheAnswer(t *testing.T) {
+	f := newFixture(t)
+	for i, wait := range []time.Duration{0, 0, 100 * time.Millisecond, 400 * time.Millisecond} {
+		id := idOf(t, f.must("proj1", "add", "Ship it?", "--why", "the release waits"))
+		p := newPty(t, 60, 12)
+		c := exec.Command("bash", "--norc", "--noprofile", "-i")
+		c.Dir, c.Env = filepath.Join(f.root, "proj1"), append(os.Environ(), f.env...)
+		c.Stdin, c.Stdout, c.Stderr = p.tty, p.tty, p.tty
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		p.send(asksBin + " watch\r")
+		p.waitFor(id[2:] + " proj1")
+		p.send("ayes\r")
+		p.waitFor("u undoes")
+		if wait > 0 { // close it while the save is running
+			p.send("q")
+			time.Sleep(wait)
+		}
+		// The master closes once the read on it returns, so draw once more.
+		_ = p.master.Close()
+		p.resize(59, 12)
+		_ = p.tty.Close()
+		_ = c.Wait()
+		saved := false
+		for end := time.Now().Add(20 * time.Second); !saved && time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+			out := f.must("proj1", "show", id)
+			saved = strings.Contains(out, "answer: yes") && strings.Contains(out, "· closed")
+		}
+		if !saved {
+			t.Fatalf("try %d: closing the terminal lost the answer", i)
+		}
+	}
+}

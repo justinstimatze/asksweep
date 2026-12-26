@@ -133,7 +133,7 @@ func TestAQuestionOpensWholeAndScrolls(t *testing.T) {
 }
 
 func TestAnAnswerFromTheListTakesOneEnterAndCanBeUndone(t *testing.T) {
-	for _, typed := range []string{"2314 yes, both", "A-2314 yes, both", "A-2314: yes, both", "a-2314 yes, both", "ayes, both"} {
+	for _, typed := range []string{"2314 yes, both", "A-2314 yes, both", "A-2314: yes, both", "ayes, both"} {
 		s := screenWith(60, 12, twelve()...)
 		if a := press(s, typed+"<enter>"); a.do != "" || s.mode != inList {
 			t.Fatalf("%q: saved at once, or not back in the list: %+v", typed, a)
@@ -324,5 +324,28 @@ func TestWithNoTerminalTheWatchPrintsTheListOnce(t *testing.T) {
 	run(t, f.clone, nil, "git", "remote", "set-url", "origin", f.dir+"/gone.git")
 	if out := f.must("proj1", "watch"); !strings.Contains(out, "NOT UPDATED") || !strings.Contains(out, late) {
 		t.Fatalf("with the remote down: %s", out)
+	}
+}
+
+func TestANumberedDashNeverAnswersAnotherAsk(t *testing.T) {
+	s := screenWith(60, 12, twelve()...)
+	press(s, "ja-2314 day<enter>")
+	if len(s.unsent) != 0 {
+		t.Fatalf("answered: %+v", s.unsent)
+	}
+	shows(t, s, "to answer A-2314, esc and type 2314 day")
+}
+
+func TestACorrectionOfAQueuedAnswerIsSentAsAChange(t *testing.T) {
+	es := three()
+	s := screenWith(61, 14, es...)
+	s.saved(action{do: "answer", id: "A-1", text: "yes"}, "spooled: tafereel is unreachable\n", nil)
+	s.target, s.back = es[0], inList
+	s.send("answer", "no, stop")
+	s.update(snap(es[1:]...)) // the first was replayed and closed the ask
+	s.update(snap(es[1:]...))
+	s.now = s.now.Add(undoFor)
+	if a := s.next(); a != (action{do: "change", id: "A-1", text: "no, stop"}) {
+		t.Fatalf("got %+v", a)
 	}
 }

@@ -82,16 +82,17 @@ type screen struct {
 	scroll int
 	pages  int // how far the last render could scroll
 
-	msg    string
-	msgBad bool
-	saving string            // the ask being written, "" when idle
-	write  action            // what is being written to it
-	queued map[string]string // answers in the spool, by id
-	drafts map[string]string // answers whose save failed, by id
+	msg     string
+	msgBad  bool
+	saving  string            // the ask being written, "" when idle
+	write   action            // what is being written to it
+	queued  map[string]string // answers in the spool, by id
+	drafts  map[string]string // answers whose save failed, by id
+	spooled map[string]bool   // asks answered here while the remote was down
 }
 
 func newScreen(w, h int) *screen {
-	return &screen{w: w, h: h, queued: map[string]string{}, drafts: map[string]string{}}
+	return &screen{w: w, h: h, queued: map[string]string{}, drafts: map[string]string{}, spooled: map[string]bool{}}
 }
 
 // action is what a key asks the caller to do.
@@ -136,7 +137,7 @@ func (s *screen) update(n snapshot) {
 	}
 	s.unsent = slices.DeleteFunc(s.unsent, func(u unsent) bool {
 		_, open := n.open[u.id]
-		open = open || s.settled(u.id) != "" // closed by the answer this one changes
+		open = open || s.settled(u.id) != "" || s.spooled[u.id] // closed by the answer this one changes
 		if !open {
 			s.say(u.id+" was closed elsewhere, and your "+u.do+" was not used: "+u.text, true)
 			delete(s.did, u.id)
@@ -231,6 +232,9 @@ func (s *screen) saved(a action, out string, err error) {
 	}
 	if spooled {
 		s.queued[a.id] = cleanLine(a.text)
+		if a.do == "answer" || a.do == "change" {
+			s.spooled[a.id] = true
+		}
 		s.past = slices.DeleteFunc(s.past, func(p past) bool { return p.id == a.id })
 		return
 	}
@@ -503,10 +507,11 @@ func (s *screen) enter(text string) action {
 			s.say("no answer typed", true)
 			break
 		}
+		// a-2314 yes typed in the list has opened the answer to the
+		// selected ask with its a. It can also be an answer, as in -1 day.
 		if m := dashRe.FindStringSubmatch(text); m != nil && s.back == inList {
-			if e, ok := s.lookup("A-" + m[1]); ok {
-				s.target = e
-				s.send("answer", m[2])
+			if _, ok := s.lookup("A-" + m[1]); ok {
+				s.say("to answer A-"+m[1]+", esc and type "+m[1]+" "+m[2]+"; to answer "+s.target.id+", begin with a word", true)
 				break
 			}
 		}

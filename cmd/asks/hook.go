@@ -168,13 +168,13 @@ func (w *ws) answeredLately(proj, worktree string, tasks []task) string {
 	}
 	slices.SortFunc(got, func(a, b task) int { return cmp.Compare(b.Closed.At, a.Closed.At) })
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s answered in the last two days (act on any not carried out yet):\n", w.c.person)
+	fmt.Fprintf(&b, "settled in the last two days, by %s unless it says otherwise (act on any not carried out yet):\n", w.c.person)
 	for i, t := range got {
 		if i == 5 {
 			fmt.Fprintf(&b, "omitted: %d more\n", len(got)-5)
 			break
 		}
-		fmt.Fprintf(&b, "%s · %s → %s\n", shortID(t.ID), clip(headlineOf(t.sec("headline"), oneLine(t.sec("spec"))), 90), clip(oneLine(t.lastAnswer()), 160))
+		fmt.Fprintf(&b, "%s · %s → %s\n", shortID(t.ID), clip(headlineOf(t.sec("headline"), oneLine(t.sec("spec"))), 90), clip(oneLine(strings.TrimPrefix(w.settled(t), "answer: ")), 160))
 	}
 	return b.String()
 }

@@ -265,7 +265,7 @@ func (s *screen) next() action {
 	a := s.unsent[i].action
 	s.unsent = slices.Delete(s.unsent, i, i+1)
 	// The write before it may have closed the ask since this was decided.
-	if a.do == "answer" && s.settled(a.id) != "" {
+	if a.do == "answer" && (s.settled(a.id) != "" || s.spooled[a.id]) {
 		a.do = "change"
 	}
 	s.saving, s.write = a.id, a

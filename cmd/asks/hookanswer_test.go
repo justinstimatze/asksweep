@@ -69,7 +69,7 @@ func TestAnAnswerInTheChatIsTiedToItsAsk(t *testing.T) {
 func TestANewSessionIsToldTheAnswersItMissed(t *testing.T) {
 	f := newFixture(t)
 	id := idOf(t, f.must("proj1", "add", "Ship it?", "--why", "the release waits"))
-	if out := f.must("proj1", "hook"); strings.Contains(out, "answered in the last") {
+	if out := f.must("proj1", "hook"); strings.Contains(out, "settled in the last") {
 		t.Fatalf("nothing was answered: %s", out)
 	}
 	f.must("proj2", "answer", id, "yes, \x1b[31mtoday")
