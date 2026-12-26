@@ -168,7 +168,7 @@ Recommended: one box and one import a night
 | space, PgUp, PgDn, `g`, `G` | scroll, and go to either end                                                   |
 | `/`                         | narrow the list to asks with these words; Esc shows all again                  |
 | `a`                         | answer in your own words; in the review, `1 but after Friday` adds to choice 1 |
-| `m`                         | ask for more: your question goes to whoever asked, and the ask waits for them  |
+| `m`                         | ask for more; Enter alone asks whether it is still needed. It waits for its asker |
 | `s`                         | snooze it: `2027-01-15`, `jan 15`, `3w`, or Enter alone for tomorrow           |
 | `u`                         | undo the last thing not saved yet, then the one before it                      |
 | `2314 yes`                  | from the list: answer A-2314; an id alone opens it                             |

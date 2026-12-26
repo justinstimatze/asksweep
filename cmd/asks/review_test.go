@@ -468,3 +468,13 @@ func TestChangeReopensTheAskAndTellsBothAnswers(t *testing.T) {
 	f.must("proj1", "drop", dropped, "moot")
 	f.refused("proj1", "closed with no answer", "change", dropped, "yes")
 }
+
+func TestEnterAloneAsksWhetherItIsStillNeeded(t *testing.T) {
+	s := screenWith(61, 12, three()...)
+	press(s, "<enter>m")
+	shows(t, s, "is this still needed?")
+	press(s, "<enter>")
+	if len(s.unsent) != 1 || s.unsent[0].do != "clarify" || s.unsent[0].text != stillNeeded {
+		t.Fatalf("got %+v", s.unsent)
+	}
+}

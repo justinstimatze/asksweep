@@ -18,6 +18,10 @@ const (
 	repeatFor = 70 * time.Millisecond
 )
 
+// stillNeeded is what Enter alone asks back: an ask can be settled elsewhere
+// long before the person gets to it.
+const stillNeeded = "Is this still needed? Check now: drop it if it is settled, or reply with what changed"
+
 // unsent is an answer, a snooze or a question back that is not saved yet.
 type unsent struct {
 	action
@@ -601,7 +605,7 @@ const helpText = `↑ ↓ j k move · enter opens an ask, then takes the marked 
 ← → h l tab: the ask before or after · esc back · space, pgup, pgdn scroll · g G ends
 / finds asks by project, id or word · 2314 yes answers A-2314 · r read again · q quit
 a own words; "1 but after Friday" adds to choice 1
-m ask for more: it goes to whoever asked, and the ask waits for them
+m ask for more, or enter alone: is this still needed? The ask waits for whoever asked
 s snooze: 3w, jan 15, or enter alone for tomorrow
 u undo the last, then the one before; each is saved after two minutes
 done asks stay at the end of the list: open one, or press ←, to change its answer

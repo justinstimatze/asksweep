@@ -512,8 +512,7 @@ func (s *screen) enter(text string) action {
 		s.send("answer", s.target.ownWords(text))
 	case inClarify:
 		if text == "" {
-			s.say("type what you need to know", true)
-			break
+			text = stillNeeded
 		}
 		s.send("clarify", text)
 	case inSnooze:
@@ -779,7 +778,7 @@ func (s *screen) renderPrompt() []line {
 			keys = "enter: tomorrow, or 3w, jan 15 · no default before then"
 		}
 	case s.mode == inClarify:
-		keys = "enter asks " + e.project + " · the ask waits for the reply · esc cancel"
+		keys = "enter asks " + e.project + "; alone: is this still needed? · esc cancel"
 	case s.back == inReview && len(e.opts) > 0:
 		keys = `enter answers · "1 but …" adds to choice 1 · esc keeps a draft`
 	}
