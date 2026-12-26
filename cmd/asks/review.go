@@ -61,6 +61,9 @@ func (s *screen) remember(e entry) {
 
 // forget drops an ask nothing is saved for, after an undo or a failed save.
 func (s *screen) forget(id string) {
+	if s.saving == id {
+		return
+	}
 	s.past = slices.DeleteFunc(s.past, func(p past) bool { return p.id == id && p.do == "" })
 }
 
@@ -80,6 +83,9 @@ func (s *screen) answered(id string) string {
 		}
 		return s.unsent[i].text
 	}
+	if s.saving == id && (s.write.do == "answer" || s.write.do == "change") {
+		return s.write.text
+	}
 	return s.settled(id)
 }
 
@@ -88,6 +94,8 @@ func (s *screen) decision(id string) string {
 	do, text := "", ""
 	if i := s.pending(id); i >= 0 {
 		do, text = s.unsent[i].do, s.unsent[i].text
+	} else if s.saving == id {
+		do, text = s.write.do, s.write.text
 	} else if i := s.pastAt(id); i >= 0 {
 		do, text = s.past[i].do, s.past[i].text
 	}
@@ -118,6 +126,8 @@ func (s *screen) sayPast() {
 	switch {
 	case i >= 0:
 		s.say("your answer, not saved yet: "+was+" · choose again or a changes it, u takes it back", false)
+	case s.saving == s.target.id:
+		s.say("saving your answer: "+was, false)
 	case was != "":
 		s.say("your answer, saved: "+was+" · choose again or a changes it", false)
 	}
@@ -254,7 +264,11 @@ func (s *screen) next() action {
 	}
 	a := s.unsent[i].action
 	s.unsent = slices.Delete(s.unsent, i, i+1)
-	s.saving = a.id
+	// The write before it may have closed the ask since this was decided.
+	if a.do == "answer" && s.settled(a.id) != "" {
+		a.do = "change"
+	}
+	s.saving, s.write = a.id, a
 	return a
 }
 
@@ -285,7 +299,7 @@ func (s *screen) undo() {
 	} else {
 		s.review(e)
 	}
-	if was := s.settled(u.id); was != "" {
+	if was := s.answered(u.id); was != "" {
 		s.say("taken back, your answer stays: "+was, false)
 		return
 	}

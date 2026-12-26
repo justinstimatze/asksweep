@@ -13,6 +13,25 @@ import (
 	"time"
 )
 
+// hookCwd is the directory the session starts in. Run by hand, the hook gets
+// no input, so it waits a second at most and then uses the current directory.
+func hookCwd(stdin io.Reader) string {
+	got := make(chan string, 1)
+	go func() {
+		var in struct {
+			Cwd string `json:"cwd"`
+		}
+		_ = json.NewDecoder(stdin).Decode(&in)
+		got <- in.Cwd
+	}()
+	select {
+	case cwd := <-got:
+		return cwd
+	case <-time.After(time.Second):
+		return ""
+	}
+}
+
 // hook is the SessionStart view. It reads the local clone only (the cron
 // sweep keeps it current), prints nothing when there is nothing to say, and
 // never fails a session: every error makes it silent.
@@ -21,12 +40,8 @@ import (
 // for the person when their count changed since it last printed, or the
 // oldest ask is over a week old, or the sweep has gone stale.
 func (w *ws) hook(stdin io.Reader) string {
-	var in struct {
-		Cwd string `json:"cwd"`
-	}
-	_ = json.NewDecoder(stdin).Decode(&in)
-	if in.Cwd != "" {
-		_ = os.Chdir(in.Cwd)
+	if cwd := hookCwd(stdin); cwd != "" {
+		_ = os.Chdir(cwd)
 	}
 	tasks, err := w.exportLocalCached()
 	if err != nil {
@@ -197,12 +212,12 @@ func (w *ws) personLine(tasks []task) string {
 			oldest = max(oldest, w.ageDays(t))
 		}
 	}
-	sweep := "never swept"
+	sweep, fix := "never swept", " (run asks sweep from cron)"
 	stale := true
 	if fi, err := os.Stat(filepath.Join(w.c.state, "last-sweep")); err == nil {
 		ago := time.Since(fi.ModTime())
 		sweep = "sweep " + ago.Round(time.Minute).String() + " ago"
-		stale = ago > 3*time.Hour
+		stale, fix = ago > 3*time.Hour, " (STALE: check the cron line for asks sweep)"
 	}
 	seenPath := filepath.Join(w.c.state, "person-seen")
 	key := strconv.Itoa(n)
@@ -213,7 +228,7 @@ func (w *ws) personLine(tasks []task) string {
 	_ = os.MkdirAll(w.c.state, 0o700)
 	_ = os.WriteFile(seenPath, []byte(key), 0o600)
 	if stale {
-		sweep = strings.ToUpper(sweep) + " (STALE: check the cron line for asks sweep)"
+		sweep = strings.ToUpper(sweep) + fix
 	}
 	if n == 0 {
 		return "asks: nothing for " + w.c.person + ", " + sweep + "\n"

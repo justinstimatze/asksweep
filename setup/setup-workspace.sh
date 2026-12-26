@@ -10,7 +10,7 @@
 #                 to share one workspace between machines)
 #   ASKS_CLONE    the one clone             (default: ~/.local/share/tafereel/asks)
 #   ASKS_KEYS     agent keys + roots        (default: ~/.config/tafereel/asks)
-#   PERSON        your person id            (default: your login name, lower case)
+#   PERSON        your person id            (default: $ASKS_PERSON, else your login name, lower case)
 #   PERSON_KEY    your person key           (default: ~/.config/tafereel/$PERSON.key, made if missing)
 #   PERSON_ROOTS  roots file naming it      (default: ~/.config/tafereel/roots, made if missing)
 #   TAFEREEL      the tafereel binary       (default: tafereel on PATH)
@@ -19,7 +19,7 @@ set -euo pipefail
 # A tafereel session's own settings would point these commands at its workspace.
 for v in $(compgen -e | grep '^TAFEREEL_' || true); do unset "$v"; done
 
-PERSON=${PERSON:-$(id -un | tr '[:upper:]' '[:lower:]')}
+PERSON=${PERSON:-${ASKS_PERSON:-$(id -un | tr '[:upper:]' '[:lower:]')}}
 TAFEREEL=${TAFEREEL:-tafereel}
 ASKS_CLONE=${ASKS_CLONE:-$HOME/.local/share/tafereel/asks}
 ASKS_KEYS=${ASKS_KEYS:-$HOME/.config/tafereel/asks}

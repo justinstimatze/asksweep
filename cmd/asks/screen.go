@@ -85,6 +85,7 @@ type screen struct {
 	msg    string
 	msgBad bool
 	saving string            // the ask being written, "" when idle
+	write  action            // what is being written to it
 	queued map[string]string // answers in the spool, by id
 	drafts map[string]string // answers whose save failed, by id
 }

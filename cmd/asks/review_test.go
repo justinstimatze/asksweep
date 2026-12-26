@@ -452,6 +452,30 @@ func TestAnAnswerCanBeChangedBeforeAndAfterItIsSaved(t *testing.T) {
 	shows(t, s, "[Second: it costs a day]") // what is saved still stands
 }
 
+func TestAnAnswerBeingSavedIsShownAndCanBeChanged(t *testing.T) {
+	es := three()
+	s := screenWith(61, 14, es...)
+	press(s, "<enter>")
+	shown(s)
+	press(s, "1") // A-1
+	s.now = s.now.Add(undoFor)
+	a := s.next()
+	press(s, "<esc>")
+	shows(t, s, "done  1 harbor: [First: it costs an hour] Job queue")
+	press(s, "G<enter>")
+	shows(t, s, "saving your answer: First")
+	press(s, "2")
+	press(s, "u")
+	shows(t, s, "your answer stays: First")
+	press(s, "2")
+	s.saved(a, "ok A-1 answered\n", nil)
+	s.update(snap(es[1:]...))
+	s.now = s.now.Add(undoFor)
+	if a = s.next(); a != (action{do: "change", id: "A-1", text: "Second: it costs a day"}) {
+		t.Fatalf("got %+v", a)
+	}
+}
+
 func TestChangeReopensTheAskAndTellsBothAnswers(t *testing.T) {
 	f := newFixture(t)
 	f.onAnswer(`cat > "$1"`)

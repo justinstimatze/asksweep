@@ -83,7 +83,7 @@ func main() {
 		fmt.Printf(usage, config().person, chk.Menu())
 		return
 	}
-	if os.Args[1] == "--version" || os.Args[1] == "version" {
+	if os.Args[1] == "-version" || os.Args[1] == "--version" || os.Args[1] == "version" {
 		fmt.Println(ver.String(version))
 		return
 	}

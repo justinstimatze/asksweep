@@ -5,16 +5,22 @@ make, and work it put off. Each item closes by itself when the thing it was wait
 file appears, a pull request merges, a secret gets set. It is for people who run Claude Code or a
 similar agent across several projects and lose these in chat that has scrolled away.
 
+`asks watch` shows every open question, from all projects, in one terminal pane, and takes your
+answers there:
+
+![asks watch: three questions from three projects, answered with a few keys](docs/watch.gif)
+
 An agent that hits a decision it can't make, or a job it can't do yet, usually says so once in
 chat. With `asks`, it files the item first: an **ask** is a question for you, and a **loose end** is
 work put off until some event. The next session in that project opens on the open items, and you
-can answer from any session. An ask you never answer settles to the default it was filed with once
+can answer from any session or from the pane. An ask you never answer settles to the default it was filed with once
 it is past due, so nothing waits on you forever; an ask added with `--hold` never settles on its
 own and stays yours to answer.
 
 ```
 $ asks add "Postgres or SQLite?" --why "the schema waits on it" --default "SQLite"
 ok A-1 (myapp), asked alice
+no options: alice has to type the answer. Next time add --headline, 2 to 4 --option, --recommend and --undo (asks -h)
 $ asks defer "Publish the docs" --when "once docs/index.md exists" --check file:~/src/myapp/docs/index.md
 ok L-2, closes when file:~/src/myapp/docs/index.md passes
 $ asks list
@@ -30,6 +36,9 @@ passes, here L-2 once the file exists, and applies the default of each ask that 
 keeps its data in a git repository, and needs it installed. `asksweep`, the other program in this
 repository, needs nothing: it runs the same checks over a plain markdown file (see
 [below](#asksweep-the-same-checks-on-a-markdown-file)).
+
+An ask filed with options can be answered with one key; [this
+example](#asking-so-it-can-be-answered-with-one-key) has all the flags.
 
 ## Install
 
@@ -114,7 +123,8 @@ Then tell the agent when to use it, in `~/.claude/CLAUDE.md`:
   with `asks reply <id> "<text>"`. Deferred work: `asks defer "<work>" --when "<the event that makes it doable>"`
   with `--check KIND:ARG` or `--days 3..30`. `asks -h` lists the check kinds. Close what you
   settle with `asks done <id>` (loose ends) or `asks drop <id> "<why>"`. When I answer an ask in
-  chat, run `asks answer <id> "<my answer>"`. Before asking, run `asks search "<words>"`.
+  chat, run `asks answer <id> "<my answer>"`. Before asking, run `asks search "<words>"`;
+  `asks show <id>` prints one whole, with its answer.
 ```
 
 Run the sweep on a schedule, for example hourly from cron. Cron's `PATH` is minimal and does not
@@ -328,7 +338,7 @@ ASKS_GROUPS=work
 
 | variable        | default                              | what it is                                                    |
 | --------------- | ------------------------------------ | ------------------------------------------------------------- |
-| `ASKS_PERSON`   | your login name, lower case          | who asks are for; must match `PERSON` at setup                 |
+| `ASKS_PERSON`   | your login name, lower case          | who asks are for; set it before setup, which uses it              |
 | `ASKS_TAFEREEL` | `tafereel` on `PATH`                 | the tafereel binary                                            |
 | `ASKS_CLONE`    | `~/.local/share/tafereel/asks`       | the workspace clone                                            |
 | `ASKS_KEYS`     | `~/.config/tafereel/asks`            | agent keys and the roots file                                  |
