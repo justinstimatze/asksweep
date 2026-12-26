@@ -80,6 +80,7 @@ there:
 {
   "hooks": {
     "SessionStart": [{ "hooks": [{ "type": "command", "command": "asks hook", "timeout": 5 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "asks hook-answer", "timeout": 5 }] }],
     "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "asks hook-ask", "timeout": 5 }] }]
   }
 }
@@ -92,7 +93,11 @@ default count; another project's answers are never shown. It never blocks the qu
 prints nothing when no answered ask matches, when reading the clone takes over 1.5 s, or when
 anything fails.
 
-The hook reads the local clone only, so it never waits on the network, and prints nothing when
+`asks hook-answer` runs when you send a message. If this session filed an ask lately, or its last
+reply named one, and it is still open, the agent is told to close it when your message answers it.
+Without it, what you answer in the chat keeps waiting in `asks watch`.
+
+`asks hook` reads the local clone only, so it never waits on the network, and prints nothing when
 there is nothing to say. Otherwise it shows the project's open asks (at most eight of this
 checkout's), up to three loose ends, and one line for you when your own count changed, your
 oldest ask is over a week old, or the sweep has not run in three hours. Any error makes it silent;

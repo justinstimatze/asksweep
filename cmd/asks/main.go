@@ -70,6 +70,8 @@ const usage = `asks: questions for %[1]s and deferred work, one list per project
   asks hook                            SessionStart: this project's open items, read locally; silent on any error
   asks hook-ask                        PreToolUse on AskUserQuestion: this project's answered asks matching each
                                        question, as context; read locally; silent on no match, a slow read or any error
+  asks hook-answer                     UserPromptSubmit: open asks this session filed or just named, so an answer
+                                       %[1]s types in the chat closes them; silent on none, a slow read or any error
 
 Every command takes --project NAME to act on another project than the git root's.
 Check kinds (copy one):
@@ -93,6 +95,11 @@ func main() {
 		// in config too, ends silent and exit 0.
 		defer func() { _ = recover() }()
 		fmt.Print((&ws{c: config()}).hookAsk(os.Stdin))
+		return
+	}
+	if os.Args[1] == "hook-answer" {
+		defer func() { _ = recover() }() // a failure must not block the prompt
+		fmt.Print((&ws{c: config()}).hookAnswer(os.Stdin))
 		return
 	}
 	out, err := dispatch(config(), os.Args[1], os.Args[2:], true)
